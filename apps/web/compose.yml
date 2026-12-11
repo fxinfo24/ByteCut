@@ -1,0 +1,50 @@
+services:
+  bytecut:
+    build:
+      context: .
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      HOST: 0.0.0.0
+      BYTECUT_CONTAINER_BIND: "true"
+      PORT: 8795
+      BYTECUT_DATA_DIR: /app/.bytecut
+      BYTECUT_WEB_ORIGIN: ${BYTECUT_WEB_ORIGIN:-http://localhost:5173}
+    ports:
+      - "127.0.0.1:${BYTECUT_WEB_PORT:-5173}:5173"
+      - "127.0.0.1:${BYTECUT_API_PORT:-8795}:8795"
+    volumes:
+      - bytecut-data:/app/.bytecut
+    init: true
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8795/api/status').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  postgres:
+    profiles:
+      - postgres-migration
+    image: postgres:17
+    environment:
+      POSTGRES_DB: bytecut
+      POSTGRES_USER: bytecut
+      POSTGRES_PASSWORD: ${BYTECUT_POSTGRES_PASSWORD:-bytecut-local}
+    ports:
+      - "${BYTECUT_POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - bytecut-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bytecut -d bytecut"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  bytecut-data:
+  bytecut-postgres:

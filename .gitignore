@@ -1,0 +1,11 @@
+.DS_Store
+.env
+.vscode/
+.tmp/
+__pycache__/
+*.py[cod]
+node_modules/
+dist/
+coverage/
+/docs/reference/
+/examples/nice-person-personality/

@@ -1,0 +1,38 @@
+{
+  "name": "bytecut",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k -n server,web -c yellow,cyan \"node server.js\" \"vite --host 127.0.0.1\"",
+    "dev:docker": "concurrently -k -n server,web -c yellow,cyan \"node server.js\" \"vite --host 0.0.0.0\"",
+    "dev:web": "vite",
+    "dev:server": "node server.js",
+    "build": "tsc -b && vite build",
+    "lint": "oxlint",
+    "test": "node --test test/*.test.js",
+    "postgres:up": "docker compose --profile postgres-migration up -d postgres",
+    "postgres:down": "docker compose --profile postgres-migration stop postgres",
+    "postgres:migrate": "node postgres/migrate.js",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "jszip": "^3.10.2",
+    "pg": "^8.16.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "concurrently": "^10.1.0",
+    "oxlint": "^1.94.0",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.0"
+  }
+}
