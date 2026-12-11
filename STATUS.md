@@ -35,10 +35,10 @@ pairing before it loads the model selector.
 - PostgreSQL remains migration groundwork; the app runtime remains SQLite.
 - External provider/OAuth workflows and the full depth of collaboration,
   profile, and timeline editing still need live or UI-level validation.
-- A local `main` branch and `origin` remote are now initialized. GitHub reports
-  the supplied repository is empty; the first commit/push is still pending
-  staged-file review and confirmation that credentials/generated files are
-  excluded.
+- The initial commit `1ca92c2` was pushed to `origin/main`. The local worktree
+  is expected to be clean after the documentation update commit; credentials,
+  generated files, unrelated reference material, and unverified transcript
+  examples were excluded.
 
 ## Scope and source of truth
 
@@ -80,7 +80,7 @@ The files remain on disk; the README uses a user-supplied source path instead.
 | INTEGRATION-01 | Validate TTS, image/video, and YouTube integrations | Partially completed | `apps/web/server.js`, `apps/web/lib/integrations.js`, `apps/web/lib/media.js` | Unit tests and missing-config responses | Credentials and live provider/account validation remain |
 | ANALYTICS-01 | Ingest real YouTube CTR/watch-time data | Partially completed | `apps/web/server.js`, analytics schema/UI | Schema/API checks | Snapshot data model exists; live OAuth-backed ingestion is unverified |
 | PG-01 | Move hosted runtime and data from SQLite to PostgreSQL | Deferred | PostgreSQL schema/migration files | Migration-only validation previously recorded | Requires persistence abstraction, verified transfer, rollback, and backup plan |
-| GIT-01 | Establish remote history, commit, and push to `main` | In progress | `.gitignore`, README/docs exclusions | Remote inspection and staged-file checks | Local `main`/`origin` initialized; remote empty; commit and push pending final review |
+| GIT-01 | Establish remote history, commit, and push to `main` | Completed | `.gitignore`, README/docs exclusions, all app/CLI/docs files | GitHub remote inspection; staged secret/path scans; commit and push | Initial commit `1ca92c2` pushed to `origin/main`; transcript/reference material excluded |
 
 ## Implementation plan and dependencies
 
@@ -90,7 +90,7 @@ The implementation was ordered around correctness and data safety:
 2. Correct claim/evidence linkage and enforce structured stage validation.
 3. Make project saves idempotent and require current review approval for export.
 4. Route media safely and report provider pricing lookup failures explicitly.
-5. Verify UI behavior, then synchronize docs and inspect GitHub history.
+5. Verify UI behavior, synchronize docs, and publish only reviewed project files.
 
 Hosted PostgreSQL migration is independent of the local hardening work, but
 should follow a deliberate architecture/data-transfer plan rather than a
@@ -225,7 +225,6 @@ provider credentials and authorization.
 | External TTS/media integrations | Adapters need provider-specific credentials and live contract checks | Validate one provider at a time with user-authorized credentials | Cost, rate limits, output compatibility | P1 |
 | YouTube OAuth, upload, analytics | No Google authorization or live upload/analytics test has run | Configure redirect and scopes; test auth, refresh, a private/unlisted upload, and analytics with explicit user approval | Account actions and privacy implications | P1 |
 | PostgreSQL hosted runtime and data transfer | App currently depends on synchronous SQLite APIs | Design an async repository abstraction; implement schema parity, dry-run transfer, verification, rollback, backup, then staged cutover | High data-loss/availability risk if rushed | P2 |
-| Git remote synchronization | Directory has no `.git`; GitHub confirms the supplied remote is empty | Initialize local `main`, review staged files and ignored secrets, create the initial commit, then push without force | Must avoid accidentally tracking `.env` or personal workspace files | P0 |
 | Analytics feedback/benchmarking | Local blind comparisons exist; CTR/retention require authorized published-video data | Implement official YouTube Analytics retrieval and explicit mapping/period handling | Misleading performance claims if metrics are fabricated | P2 |
 
 ## Validation log
@@ -249,7 +248,8 @@ provider credentials and authorization.
 | GitHub remote inspection | Passed | GitHub MCP reports the repository is empty; `git ls-remote` returned no branch refs |
 | `git check-ignore -v apps/web/.env apps/web/.bytecut/access-token` | Passed | Confirms local API key and access token paths are ignored |
 | Initial full-content `git diff --cached --check` | Failed, scope reduced | Reported trailing whitespace in long-form local example scripts; those transcript-derived examples are now excluded from the public commit pending rights confirmation |
-| Local Git initialization and push | Pending | New local `main` and `origin` exist; final staged-file review, commit, and initial push remain |
+| Final `git diff --cached --check` | Passed | No whitespace errors in files selected for the initial commit |
+| Initial commit and push | Passed | `1ca92c2` pushed as `origin/main`; no force push; remote was empty before initialization |
 
 ### Known pre-existing/environment failures
 
@@ -283,13 +283,15 @@ provider credentials and authorization.
   analytics have not been fully exercised with real provider accounts.
 - **UI maturity:** Existing forms expose valuable records but do not yet
   amount to a polished collaboration, profile, or timeline editing product.
-- **Git:** Do not initialize, force-push, or rewrite remote history until the
-  actual GitHub refs and intended base are inspected.
+- **Git:** The remote was confirmed empty and the initial commit was pushed
+  without force. Continue with ordinary, reviewed commits; never rewrite
+  history without explicit authorization.
 
 ## Review readiness
 
-The current source changes are ready for a focused local code review: the
-updated image builds, the 36-test web suite passes, lint and TypeScript/Vite
-build pass, and the Python CLI suite passes. It is **not yet release-ready**:
-the current container must be recreated and checked, external provider flows
-remain untested, and remote Git history/publishing are unresolved.
+The source is ready for focused review: the current image builds, the 37-test
+web suite passes, lint and TypeScript/Vite build pass, Python CLI tests pass,
+the app is healthy locally, and the initial commit is on `origin/main`. It is
+**not release-ready**: the browser model selector still requires local pairing
+to verify interactively, and provider workflows, broader UI maturity, and
+hosted PostgreSQL remain incomplete.
