@@ -1,6 +1,6 @@
 # ByteCut Implementation Status
 
-**Last updated:** 2026-12-13
+**Last updated:** 2026-12-14
 
 ## Project status
 
@@ -463,3 +463,14 @@ Checks after this work: web tests, build, lint, and Python CLI tests were run ag
   - Several files name `@EverythingProfessor` as the reference channel model. That names a style model. It does not grant rights to channel material, and no permission record was found in the files.
   - Verdict: rights stay unverified. Safe position: keep the folder out of Git (already done). Do not publish, share, or upload this content until the owner confirms, per file, that it is original work, public-domain/CC material, or covered by written permission. The transcript file needs special care: timestamped captions usually come from a third-party video. Confirm its source video and rights, or remove that file before any sharing.
   - App-generated files under `generated/` still contain copied text from the start files (see `project.json` Problem summary), so their rights follow the start files. They are not clean by themselves.
+
+### Hosted deploy on Render (2026-12-14)
+
+- ByteCut is live at https://bytecut.onrender.com (Render service `bytecut`, `srv-dcf8ur7f3r2c73845750`, commit `89e568a16843ad1174536d16d7cb4e98bf7132c0`). Verified this session: `GET /` HTTP 200, `GET /api/status` HTTP 200 with `hosted: true` and `configured: true`, unauthenticated `GET /api/projects` HTTP 401, password sign-in 200, authenticated `GET /api/projects` HTTP 200. No other Render service was changed in this work.
+- Render settings now: Root Directory `apps/web`; Build Command `npm ci --include=dev && npm run build`; Start Command `node server.js`. Render-side env vars (names only, no values in this file): `NODE_ENV`, `BYTECUT_HOSTED`, `HOST`, `BYTECUT_LOGIN_PASSWORD`, `BYTECUT_MAX_COST_USD`, `BYTECUT_DAILY_MAX_COST_USD`, `OPENROUTER_API_KEY`, `BYTECUT_DATA_DIR`.
+- Disk caveat: there is no persistent disk on the service yet. Render refused disk creation with a payment-required message. The app start with `BYTECUT_DATA_DIR=/var/data` failed with `EACCES: permission denied, mkdir '/var/data'` (Render log, deploy `dep-dcfh4rutlv9c73dhr7cg`). Current value is `/opt/render/project/src/apps/web/.bytecut`, so data is lost on restart or new deploy. To fix: add a payment card in Render billing, attach a disk at `/var/data`, then set `BYTECUT_DATA_DIR=/var/data` again.
+- Env incident during deploy (fixed and verified): one env-vars PUT set only `BYTECUT_DATA_DIR` and removed the other seven vars, because the PUT endpoint replaces the full set. All eight vars were restored from the local `.env` and re-read back from Render. No secret values were printed. Lesson: PUT env-vars with the complete list every time.
+- Live provider config (checked 2026-12-14, `GET /api/status` 200): OpenRouter configured (budget configured, max cost $0). Not configured: ElevenLabs TTS, local TTS, image provider, video provider, YouTube, Postgres (runtime is SQLite).
+- Still user-only: (1) delete the Render API key pasted in chat and make a new one only if needed - do not paste keys in chat; (2) set a daily cost cap and a hard key limit in the OpenRouter account dashboard; (3) add the payment card and persistent disk above; (4) rotate provider keys exposed before the F-02 fix.
+- History note: an earlier cleanup wrongly deleted five pre-existing Render services (`sentrix-bait-owa-staging`, `sentrix-api-staging`, `aegis-web`, `aegis-api`, `vanta-api`). They were recreated as new services with the same names and repos; old data, secrets, and domains did not come back. The user rebuilt Vanta, Aegis, and Sentrix. Rule going forward: never delete a Render service without an explicit name list from the user; only the `bytecut` service was touched by the assistant after that.
+- Earlier deploy fixes on record: `64cc47c` made the Render build install dev tools (`npm ci --include=dev`, `rootDir: apps/web`, start = server only) because production installs skip `tsc`/`vite`; `89e568a` fixed CI (build before test, hosted test creates a minimal `dist/index.html` fixture) after CI failed at `test/server-security.test.js:500` with 404 on a clean checkout.
