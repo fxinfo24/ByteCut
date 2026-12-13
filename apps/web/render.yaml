@@ -3,7 +3,8 @@ services:
     name: bytecut
     runtime: node
     plan: free
-    buildCommand: npm install && npm run build
+    rootDir: apps/web
+    buildCommand: npm ci --include=dev && npm run build
     startCommand: node server.js
     healthCheckPath: /api/status
     envVars:
