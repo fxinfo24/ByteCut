@@ -6,11 +6,49 @@ const dataDirectory = process.env.BYTECUT_DATA_DIR
   ? path.resolve(process.env.BYTECUT_DATA_DIR)
   : path.resolve(process.cwd(), '.bytecut')
 
-fs.mkdirSync(dataDirectory, { recursive: true })
+fs.mkdirSync(dataDirectory, { recursive: true, mode: 0o700 })
+try { fs.chmodSync(dataDirectory, 0o700) } catch { /* best effort on shared volumes */ }
 
 const databasePath = path.join(dataDirectory, 'bytecut.sqlite')
 export const db = new DatabaseSync(databasePath)
+try { fs.chmodSync(databasePath, 0o600) } catch { /* best effort */ }
 
+function migrate(db) {
+  const v = db.prepare('PRAGMA user_version').get().user_version || 0
+  if (v < 1) {
+    // F-16: add FK parity for model_runs (SQLite cannot ALTER constraints).
+    db.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE IF NOT EXISTS model_runs_new (
+        id TEXT PRIMARY KEY,
+        project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+        pipeline_run_id TEXT REFERENCES pipeline_runs(id) ON DELETE SET NULL,
+        stage TEXT NOT NULL,
+        model TEXT NOT NULL,
+        fallback_model TEXT,
+        usage_json TEXT NOT NULL DEFAULT '{}',
+        cost_json TEXT NOT NULL DEFAULT '{}',
+        latency_ms INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        error TEXT,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO model_runs_new (id,project_id,pipeline_run_id,stage,model,fallback_model,usage_json,cost_json,latency_ms,status,error,created_at)
+        SELECT id,
+          CASE WHEN project_id IN (SELECT id FROM projects) THEN project_id ELSE NULL END,
+          CASE WHEN pipeline_run_id IN (SELECT id FROM pipeline_runs) THEN pipeline_run_id ELSE NULL END,
+          stage,model,fallback_model,usage_json,cost_json,latency_ms,status,error,created_at
+        FROM model_runs;
+      DROP TABLE model_runs;
+      ALTER TABLE model_runs_new RENAME TO model_runs;
+      CREATE INDEX IF NOT EXISTS idx_model_runs_project ON model_runs(project_id, created_at);
+      PRAGMA user_version = 1;
+      COMMIT;
+    `)
+  }
+}
+
+// Run schema first (creates tables if missing), then migrations.
 db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
@@ -198,3 +236,6 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_assets_project ON assets(project_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_model_runs_project ON model_runs(project_id, created_at);
 `)
+
+migrate(db)
+

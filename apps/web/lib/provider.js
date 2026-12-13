@@ -100,8 +100,10 @@ export async function generateWithProvider({
   }
 
   const baseUrl = process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1'
-  const timeout = parseLimit(timeoutMs, 'timeoutMs') ??
+  const timeoutRaw = parseLimit(timeoutMs, 'timeoutMs') ??
     parseLimit(process.env.OPENROUTER_TIMEOUT_MS, 'OPENROUTER_TIMEOUT_MS') ?? 120000
+  // F-11: clamp; setTimeout overflows to 1ms above 2^31-1.
+  const timeout = Math.min(Math.max(timeoutRaw, 1), 2147483647)
   const budget = getBudget(maxCostUsd)
   const retries = parseLimit(process.env.OPENROUTER_RETRIES, 'OPENROUTER_RETRIES') ?? 2
   const outputLimit = Number(maxTokens)
@@ -168,12 +170,23 @@ export async function generateWithProvider({
           }),
         })
 
-        const payload = await upstream.json()
+        let payload = {}
+        let rawBody = ''
+        if (typeof upstream.text === 'function') {
+          rawBody = await upstream.text()
+          try { payload = JSON.parse(rawBody) } catch { payload = {} }
+        } else if (typeof upstream.json === 'function') {
+          payload = await upstream.json().catch(() => ({}))
+          rawBody = JSON.stringify(payload)
+        }
         if (!upstream.ok) {
           throw Object.assign(
             new Error(payload.error?.message || payload.error || `OpenRouter returned ${upstream.status}`),
             { status: upstream.status, retryable: upstream.status >= 429 || upstream.status >= 500 }
           )
+        }
+        if (!rawBody || !payload.choices) {
+          throw Object.assign(new Error(`OpenRouter returned non-JSON output for ${candidate}.`), { status: 502, retryable: true })
         }
 
         const usage = normalizeUsage(payload.usage)
@@ -235,7 +248,8 @@ export async function generateWithProvider({
       } catch (error) {
         const latencyMs = Date.now() - started
         const timeoutError = error.name === 'AbortError'
-        const retryable = timeoutError || error.retryable || error.status === 429 || error.status >= 500
+        const networkError = error instanceof TypeError
+        const retryable = timeoutError || networkError || error.retryable || error.status === 429 || error.status >= 500
         failures.push({
           model: candidate,
           attempt,

@@ -122,7 +122,7 @@ OPENROUTER_RETRIES=2
 OPENROUTER_TIMEOUT_MS=120000
 BYTECUT_MAX_COST_USD=
 BYTECUT_DATA_DIR=.bytecut
-BYTECUT_WEB_ORIGIN=http://127.0.0.1:5173
+BYTECUT_WEB_ORIGIN=http://localhost:5173
 ELEVENLABS_API_KEY=
 ELEVENLABS_VOICE_ID=
 BYTECUT_LOCAL_TTS_COMMAND=
@@ -133,7 +133,7 @@ VIDEO_PROVIDER_API_URL=
 VIDEO_PROVIDER_API_KEY=
 YOUTUBE_CLIENT_ID=
 YOUTUBE_CLIENT_SECRET=
-YOUTUBE_REDIRECT_URI=http://127.0.0.1:8795/api/youtube/callback
+YOUTUBE_REDIRECT_URI=http://localhost:8795/api/youtube/callback
 YOUTUBE_REFRESH_TOKEN=
 POSTGRES_URL=
 ```
@@ -180,3 +180,5 @@ python3 -m unittest cli/tests/test_engine.py
 Implementation status: [STATUS.md](./STATUS.md)
 
 Repository scope and architecture: [ByteCut Codebase Analysis.md](./ByteCut%20Codebase%20Analysis.md)
+
+> Docker note: the app now runs as the `node` user. If an existing `bytecut-data` volume is owned by root, run `docker compose exec -T bytecut chown -R node:node /app/.bytecut` (or recreate the volume) before first use.

@@ -245,7 +245,7 @@ test('video asset upload is streamed into the managed assets directory', async (
   const api = await startServer(t)
   const { payload: project } = await api.json('/api/projects', {
     title: 'Video asset project',
-    content: { title: 'Video asset project' },
+    content: { title: 'Video asset project', sections: [{ title: 'Hook', body: 'A useful opening with a clear explanation and a practical next step for today.' }] },
   })
   const revisionId = project.revisions[0].id
   const response = await fetch(
@@ -298,4 +298,27 @@ test('video asset upload is streamed into the managed assets directory', async (
   })
   assert.equal(uploadWithoutOAuth.response.status, 503)
   assert.match(uploadWithoutOAuth.payload.error, /YouTube OAuth is not connected/)
+})
+
+
+test('F-26 projects list paginates with limit/offset', async (t) => {
+  const api = await startServer(t)
+  const { payload: a } = await api.json('/api/projects', { title: 'Page A' })
+  const { payload: b } = await api.json('/api/projects', { title: 'Page B' })
+  const { payload: page1 } = await api.json('/api/projects?limit=1&offset=0', undefined, 'GET')
+  const { payload: page2 } = await api.json('/api/projects?limit=1&offset=1', undefined, 'GET')
+  assert.equal(page1.projects.length, 1)
+  assert.ok(page1.total >= 2)
+  assert.equal(page2.projects.length, 1)
+  assert.notEqual(page2.projects[0].id, page1.projects[0].id)
+})
+
+test('F-10 daily cost cap blocks generate when exhausted', async (t) => {
+  const api = await startServer(t, { BYTECUT_DAILY_MAX_COST_USD: '0' })
+  const { response, payload } = await api.json('/api/generate', {
+    model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+    messages: [{ role: 'user', content: 'hi' }],
+  })
+  assert.equal(response.status, 429)
+  assert.match(payload.error, /Daily cost cap/)
 })

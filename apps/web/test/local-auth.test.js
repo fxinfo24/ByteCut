@@ -6,6 +6,9 @@ import path from 'node:path'
 
 import {
   clearSessionCookie,
+  createSession,
+  isValidSession,
+  revokeSession,
   createLocalAuth,
   isSessionTokenValid,
   loadOrCreateAccessToken,
@@ -85,4 +88,12 @@ test('local session middleware blocks private API access without a paired cookie
   )
   assert.equal(responseStatus, 401)
   assert.equal(continued, false)
+})
+
+test('random sessions validate and revoke (F-20)', () => {
+  const id = createSession()
+  assert.equal(isValidSession(id), true)
+  revokeSession(id)
+  assert.equal(isValidSession(id), false)
+  assert.equal(isValidSession('a'.repeat(32)), false)
 })

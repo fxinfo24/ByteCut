@@ -26,7 +26,7 @@ const [
   { PIPELINE_STAGES, stagePrompt, validatePipelineStage },
   { auditText },
   { integrationStatus },
-  { clearSessionCookie, createLocalAuth, isSessionTokenValid, loadOrCreateAccessToken, readSessionToken, setSessionCookie },
+  { clearSessionCookie, createLocalAuth, createSession, isSessionTokenValid, isValidSession, loadOrCreateAccessToken, readSessionToken, revokeSession, setSessionCookie },
   { DEFAULT_MAX_VIDEO_UPLOAD_BYTES, resolveAssetPath, resolveVideoAsset, videoExtension, videoMimeType },
   { normalizeMediaRequest, selectMediaProvider },
 ] = await Promise.all([
@@ -67,6 +67,61 @@ const youtubeOAuthStates = new Map()
 const youtubeRefreshTokenPath = path.join(dataDirectory, 'youtube-refresh-token')
 const youtubeOAuthStateTtlMs = 10 * 60 * 1000
 const maxYouTubeOAuthStates = 500
+const catalogCache = { at: 0, data: null }
+const OUTBOUND_TIMEOUT_MS = 30000
+async function timedFetch(url, options = {}) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs || OUTBOUND_TIMEOUT_MS)
+  try { return await fetch(url, { ...options, timeoutMs: undefined, signal: options.signal || controller.signal }) }
+  finally { clearTimeout(timer) }
+}
+
+function parseDailyCap() {
+  const raw = process.env.BYTECUT_DAILY_MAX_COST_USD
+  if (raw === undefined || String(raw).trim() === '') return null
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n < 0) throw Object.assign(new Error('BYTECUT_DAILY_MAX_COST_USD must be a non-negative number.'), { status: 503 })
+  return n
+}
+function dailyCostUsd() {
+  const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+  const rows = db.prepare(`SELECT cost_json FROM model_runs WHERE created_at >= ? AND status = 'success'`).all(since)
+  let total = 0
+  for (const row of rows) {
+    try { const c = JSON.parse(row.cost_json || '{}'); const v = Number(c.totalUsd ?? c.total_usd ?? 0); if (Number.isFinite(v) && v > 0) total += v } catch { /* ignore malformed row */ }
+  }
+  return total
+}
+function enforceDailyCap() {
+  const cap = parseDailyCap()
+  if (cap === null) return { cap: null, used: dailyCostUsd() }
+  const used = dailyCostUsd()
+  if (used >= cap) throw Object.assign(new Error(`Daily cost cap reached: $${used.toFixed(6)} used in last 24h (cap $${cap.toFixed(6)}).`), { status: 429 })
+  return { cap, used }
+}
+async function fetchCatalog() {
+  if (catalogCache.data && Date.now() - catalogCache.at < 5 * 60 * 1000) return catalogCache.data
+  const response = await timedFetch(`${openRouterBase}/models`)
+  if (!response.ok) throw new Error(`OpenRouter returned ${response.status}`)
+  const payload = await response.json()
+  catalogCache.data = payload.data || []; catalogCache.at = Date.now()
+  return catalogCache.data
+}
+function revisionProse(revision) {
+  let content = {}
+  try { content = JSON.parse(revision.content_json || '{}') } catch { content = {} }
+  if (Array.isArray(content.sections)) return content.sections.map((sec) => String(sec.body || '')).join('\n\n')
+  if (typeof content.script === 'string') return content.script
+  if (typeof content.text === 'string') return content.text
+  if (typeof content.body === 'string') return content.body
+  return ''
+}
+function requireOwnedProfile(profileId) {
+  if (!profileId) return null
+  const row = db.prepare('SELECT id FROM channel_profiles WHERE id = ?').get(profileId)
+  if (!row) throw Object.assign(new Error('Channel profile not found.'), { status: 400 })
+  return profileId
+}
 
 function readStoredYouTubeRefreshToken() {
   try {
@@ -88,7 +143,7 @@ function persistYouTubeRefreshToken(token) {
 }
 
 let inMemoryYouTubeRefreshToken =
-  process.env.YOUTUBE_REFRESH_TOKEN || readStoredYouTubeRefreshToken()
+  readStoredYouTubeRefreshToken() || process.env.YOUTUBE_REFRESH_TOKEN
 
 function inTransaction(operation) {
   db.exec('BEGIN IMMEDIATE')
@@ -116,6 +171,9 @@ function recordRevision(projectId, stage, content, timestamp) {
     (id, project_id, stage, content_json, source_hash, author, created_at)
     VALUES (?, ?, ?, ?, ?, 'local', ?)
   `).run(id, projectId, stage, JSON.stringify(content), hash, timestamp)
+  db.prepare(`DELETE FROM project_revisions WHERE project_id = ? AND id NOT IN (
+    SELECT id FROM project_revisions WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 100
+  )`).run(projectId, projectId)
   return db.prepare('SELECT * FROM project_revisions WHERE id = ?').get(id)
 }
 
@@ -134,11 +192,16 @@ function jsonResult(row, jsonColumns = []) {
   return result
 }
 
+function redactError(error) {
+  const msg = String(error?.message || '')
+  return msg.replace(/Bearer\s+[^\s"']+/gi, 'Bearer [redacted]').replace(/[A-Za-z0-9_-]{32,}/g, '[redacted]')
+}
 function errorResponse(error, response) {
   const status = Number(error.status) || 500
+  if (status >= 500) console.error('[ByteCut]', redactError(error))
   response.status(status).json({
-    error: error.message || 'Unexpected server error.',
-    failures: error.failures,
+    error: (status === 500 ? 'Internal server error.' : (error.message || 'Request failed.')),
+    ...(error.failures ? { failures: error.failures } : {}),
   })
 }
 
@@ -248,12 +311,7 @@ const assetsDirectory = () => {
 }
 
 app.get('/api/session', (request, response) => {
-  const cookie = (request.get('cookie') || '')
-    .split(';')
-    .map((part) => part.trim())
-    .find((part) => part.startsWith('bytecut_session='))
-  const sessionToken = cookie ? cookie.slice('bytecut_session='.length) : ''
-  response.json({ authenticated: isSessionTokenValid(sessionToken, localAccessToken) })
+  response.json({ authenticated: isValidSession(readSessionToken(request.get('cookie'))) })
 })
 
 app.post('/api/session', (request, response) => {
@@ -261,11 +319,12 @@ app.post('/api/session', (request, response) => {
     response.status(401).json({ error: 'Access token is incorrect.' })
     return
   }
-  setSessionCookie(response, localAccessToken, secureSessionCookie)
+  setSessionCookie(response, createSession(), secureSessionCookie)
   response.json({ authenticated: true })
 })
 
-app.delete('/api/session', (_request, response) => {
+app.delete('/api/session', (request, response) => {
+  revokeSession(readSessionToken(request.get('cookie')))
   clearSessionCookie(response, secureSessionCookie)
   response.status(204).end()
 })
@@ -293,9 +352,8 @@ app.get('/api/models', async (request, response) => {
   }
 
   try {
-    const upstream = await fetch(`${openRouterBase}/models`)
-    if (!upstream.ok) throw new Error(`OpenRouter returned ${upstream.status}`)
-    const payload = await upstream.json()
+    const data = await fetchCatalog()
+    const payload = { data }
     const freeOnly = request.query.free === 'true'
     const models = (payload.data || [])
       .filter((model) => model.architecture?.output_modalities?.includes('text'))
@@ -319,11 +377,14 @@ app.get('/api/models', async (request, response) => {
   }
 })
 
-app.get('/api/projects', (_request, response) => {
+app.get('/api/projects', (request, response) => {
+  const limit = Math.min(Math.max(Number(request.query.limit) || 50, 1), 200)
+  const offset = Math.max(Number(request.query.offset) || 0, 0)
+  const total = db.prepare('SELECT COUNT(*) AS n FROM projects').get().n
   const projects = db.prepare(
-    'SELECT * FROM projects ORDER BY updated_at DESC'
-  ).all().map((row) => jsonResult(row))
-  response.json({ projects })
+    'SELECT * FROM projects ORDER BY updated_at DESC LIMIT ? OFFSET ?'
+  ).all(limit, offset).map((row) => jsonResult(row))
+  response.json({ projects, total, limit, offset })
 })
 
 app.post('/api/projects', (request, response) => {
@@ -342,7 +403,7 @@ app.post('/api/projects', (request, response) => {
       db.prepare(`
         INSERT INTO projects (id, title, niche, notes, channel_profile_id, status, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)
-      `).run(id, title, niche, notes, request.body?.channelProfileId || null, timestamp, timestamp)
+      `).run(id, title, niche, notes, requireOwnedProfile(request.body?.channelProfileId || null), timestamp, timestamp)
       recordRevision(id, request.body?.stage || 'autosave', content, timestamp)
     })
     response.status(201).json(projectPayload(id))
@@ -372,25 +433,33 @@ app.put('/api/projects/:id', (request, response) => {
       !Array.isArray(request.body.content)
       ? request.body.content
       : { title, niche, notes }
+    const existingProject = requireProject(request.params.id)
+    const profileId = Object.prototype.hasOwnProperty.call(request.body || {}, 'channelProfileId')
+      ? requireOwnedProfile(request.body.channelProfileId || null)
+      : existingProject.channel_profile_id
     inTransaction(() => {
       db.prepare(`
         UPDATE projects
         SET title = ?, niche = ?, notes = ?, channel_profile_id = ?, updated_at = ?
         WHERE id = ?
-      `).run(
-        title,
-        niche,
-        notes,
-        request.body?.channelProfileId || null,
-        timestamp,
-        request.params.id
-      )
+      `).run(title, niche, notes, profileId, timestamp, request.params.id)
       recordRevision(request.params.id, stage, content, timestamp)
     })
     response.json(projectPayload(request.params.id))
   } catch (error) {
     errorResponse(error, response)
   }
+})
+
+app.delete('/api/projects/:id', (request, response) => {
+  try {
+    requireProject(request.params.id)
+    inTransaction(() => {
+      db.prepare('DELETE FROM project_revisions WHERE project_id = ?').run(request.params.id)
+      db.prepare('DELETE FROM projects WHERE id = ?').run(request.params.id)
+    })
+    response.status(204).end()
+  } catch (error) { errorResponse(error, response) }
 })
 
 app.post('/api/projects/:id/revisions', (request, response) => {
@@ -533,6 +602,7 @@ app.post('/api/projects/:id/comments', (request, response) => {
   try {
     requireProject(request.params.id)
     const body = requireText(request.body?.body, 'body', 5000)
+    if (request.body.revisionId) requireRevision(request.params.id, requireText(request.body.revisionId, 'revisionId', 100))
     const timestamp = now()
     const id = uuid()
     db.prepare(`
@@ -751,6 +821,7 @@ app.put('/api/channel-profiles/:id', (request, response) => {
 app.post('/api/projects/:id/timelines', (request, response) => {
   try {
     requireProject(request.params.id)
+    if (request.body.revisionId) requireRevision(request.params.id, requireText(request.body.revisionId, 'revisionId', 100))
     const name = requireText(request.body?.name || 'Main timeline', 'name', 300)
     if (!Array.isArray(request.body?.tracks)) {
       throw Object.assign(new Error('tracks must be an array.'), { status: 400 })
@@ -817,21 +888,25 @@ app.post('/api/projects/:id/captions', (request, response) => {
       throw Object.assign(new Error('cues must be an array.'), { status: 400 })
     }
 
+    if (request.body.timelineId) {
+      const tl = db.prepare('SELECT id FROM timelines WHERE id = ? AND project_id = ?').get(request.body.timelineId, request.params.id)
+      if (!tl) throw Object.assign(new Error('Timeline does not belong to this project.'), { status: 400 })
+    }
     const formatTime = (seconds, outputFormat) => {
-      const safe = Math.max(0, Number(seconds) || 0)
-      const hours = Math.floor(safe / 3600)
-      const minutes = Math.floor((safe % 3600) / 60)
-      const secs = Math.floor(safe % 60)
-      const millis = Math.round((safe - Math.floor(safe)) * 1000)
+      let total = Math.max(0, Math.round((Number(seconds) || 0) * 1000))
+      const hours = Math.floor(total / 3600000); total -= hours*3600000
+      const minutes = Math.floor(total/60000); total -= minutes*60000
+      const secs = Math.floor(total/1000); const millis = total - secs*1000
       const separator = outputFormat === 'srt' ? ',' : '.'
       return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}${separator}${String(millis).padStart(3, '0')}`
     }
-
     let content = format === 'vtt' ? 'WEBVTT\n\n' : ''
-    request.body.cues.forEach((cue, index) => {
+    let cueNumber = 0
+    request.body.cues.forEach((cue) => {
       const text = typeof cue.text === 'string' ? cue.text.trim() : ''
       if (!text) return
-      content += `${format === 'srt' ? `${index + 1}\n` : ''}${formatTime(cue.start, format)} --> ${formatTime(cue.end, format)}\n${text}\n\n`
+      cueNumber += 1
+      content += `${format === 'srt' ? `${cueNumber}\n` : ''}${formatTime(cue.start, format)} --> ${formatTime(cue.end, format)}\n${text}\n\n`
     })
 
     const timestamp = now()
@@ -893,25 +968,17 @@ app.post('/api/projects/:id/quality', (request, response) => {
     requireProject(request.params.id)
     const stage = requireText(request.body?.stage, 'stage', 100)
     const revisionId = requireText(request.body?.revisionId, 'revisionId', 100)
-    requireRevision(request.params.id, revisionId)
-    const text = typeof request.body?.text === 'string' ? request.body.text : ''
+    const revision = requireRevision(request.params.id, revisionId)
+    const text = revisionProse(revision)
     const sources = db.prepare('SELECT * FROM sources WHERE project_id = ?').all(request.params.id)
-    const report = auditText(text, sources)
+    const report = auditText(text, sources, { proseOnly: true })
     const timestamp = now()
     const id = uuid()
     db.prepare(`
       INSERT INTO quality_reports
       (id, project_id, revision_id, stage, status, report_json, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      id,
-      request.params.id,
-      request.body.revisionId || null,
-      stage,
-      report.status,
-      JSON.stringify(report),
-      timestamp
-    )
+    `).run(id, request.params.id, revisionId, stage, report.status, JSON.stringify(report), timestamp)
     response.status(201).json(jsonResult(
       db.prepare('SELECT * FROM quality_reports WHERE id = ?').get(id),
       ['report_json']
@@ -1052,9 +1119,10 @@ app.post('/api/tts/elevenlabs', async (request, response) => {
     const voiceId = requireText(request.body?.voiceId, 'voiceId', 200)
     const text = requireText(request.body?.text, 'text', 100000)
     if (!apiKey) throw Object.assign(new Error('ELEVENLABS_API_KEY is not configured.'), { status: 503 })
-    if (request.body.projectId) requireProject(request.body.projectId)
+    if (request.body.projectId) { requireProject(request.body.projectId); if (request.body.revisionId) requireRevision(request.body.projectId, requireText(request.body.revisionId, 'revisionId', 100)) }
+    enforceDailyCap()
 
-    const upstream = await fetch(
+    const upstream = await timedFetch(
       `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`,
       {
         method: 'POST',
@@ -1076,7 +1144,12 @@ app.post('/api/tts/elevenlabs', async (request, response) => {
 
     const filename = `tts-${uuid()}.mp3`
     const filePath = path.join(assetsDirectory(), filename)
-    fs.writeFileSync(filePath, Buffer.from(await upstream.arrayBuffer()))
+    if (upstream.body) {
+      const { Readable } = await import('node:stream')
+      await pipeline(Readable.fromWeb(upstream.body), fs.createWriteStream(filePath, { flags: 'wx', mode: 0o600 }))
+    } else {
+      fs.writeFileSync(filePath, Buffer.from(await upstream.arrayBuffer()), { mode: 0o600 })
+    }
     if (request.body.projectId) {
       const timestamp = now()
       db.prepare(`
@@ -1106,6 +1179,8 @@ app.post('/api/tts/local', async (request, response) => {
     const text = requireText(request.body?.text, 'text', 100000)
     if (request.body.projectId) requireProject(request.body.projectId)
 
+    if (request.body.projectId && request.body.revisionId) requireRevision(request.body.projectId, requireText(request.body.revisionId, 'revisionId', 100))
+    enforceDailyCap()
     const filename = `tts-${uuid()}.wav`
     const filePath = path.join(assetsDirectory(), filename)
     let args = []
@@ -1117,27 +1192,30 @@ app.post('/api/tts/local', async (request, response) => {
         args = process.env.BYTECUT_LOCAL_TTS_ARGS.split(' ').filter(Boolean)
       }
     }
-    args = args.map((arg) =>
-      String(arg).replaceAll('{text}', text).replaceAll('{output}', filePath)
-    )
-    if (!args.some((arg) => arg.includes(text) || arg === filePath)) {
-      args.push(text, filePath)
+    const literal = (arg) => String(arg).split('{text}').join(text).split('{output}').join(filePath)
+    args = args.map(literal)
+    const hasTextSlot = args.some((arg) => arg === text)
+    if (!hasTextSlot) args.push('--', text)
+    else {
+      const idx = args.findIndex((arg) => arg.includes(text))
+      if (!args.slice(0, idx).includes('--') && text.startsWith('-')) args.splice(idx, 0, '--')
     }
-
     const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] })
     let stderr = ''
-    child.stderr.on('data', (chunk) => { stderr += chunk.toString() })
+    child.stderr.on('data', (chunk) => { if (stderr.length < 8192) stderr += chunk.toString() })
     const exitCode = await new Promise((resolve, reject) => {
-      child.on('error', reject)
-      child.on('close', resolve)
-    })
+      const timer = setTimeout(() => { child.kill('SIGKILL') }, 120000)
+      child.on('error', (err) => { clearTimeout(timer); reject(err) })
+      child.on('close', (code) => { clearTimeout(timer); resolve(code ?? 1) })
+    }).catch((err) => { if (filePath) fs.rmSync(filePath, { force: true }); throw err })
     if (exitCode !== 0) {
+      if (filePath) fs.rmSync(filePath, { force: true })
       throw Object.assign(new Error(`Local TTS failed: ${stderr.slice(0, 500)}`), { status: 502 })
     }
     if (!fs.existsSync(filePath)) {
       throw Object.assign(new Error('Local TTS completed without creating the requested output file.'), { status: 502 })
     }
-
+    if (request.body.projectId) { requireProject(request.body.projectId); if (request.body.revisionId) requireRevision(request.body.projectId, requireText(request.body.revisionId, 'revisionId', 100)) }
     if (request.body.projectId) {
       db.prepare(`
         INSERT INTO assets
@@ -1163,12 +1241,14 @@ app.post('/api/media/generate', async (request, response) => {
   try {
     const kind = requireText(request.body?.kind, 'kind', 20)
     const prompt = requireText(request.body?.prompt, 'prompt', 10000)
+    if (request.body.projectId) { requireProject(request.body.projectId); if (request.body.revisionId) requireRevision(request.body.projectId, requireText(request.body.revisionId, 'revisionId', 100)) }
     const mediaRequest = normalizeMediaRequest(kind, prompt, request.body?.options || {})
     const { endpoint, apiKey } = selectMediaProvider(kind, process.env)
     if (!endpoint) {
       throw Object.assign(new Error(`${kind.toUpperCase()}_PROVIDER_API_URL is not configured.`), { status: 503 })
     }
-    const upstream = await fetch(endpoint, {
+    enforceDailyCap()
+    const upstream = await timedFetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1254,7 +1334,7 @@ app.get('/api/youtube/callback', async (request, response) => {
     if (!clientId || !clientSecret || !redirectUri) {
       throw Object.assign(new Error('YouTube OAuth server credentials are incomplete.'), { status: 503 })
     }
-    const upstream = await fetch('https://oauth2.googleapis.com/token', {
+    const upstream = await timedFetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -1289,7 +1369,7 @@ async function getYouTubeAccessToken() {
   if (!process.env.YOUTUBE_CLIENT_ID || !process.env.YOUTUBE_CLIENT_SECRET) {
     throw Object.assign(new Error('YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET are required.'), { status: 503 })
   }
-  const upstream = await fetch('https://oauth2.googleapis.com/token', {
+  const upstream = await timedFetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
@@ -1331,7 +1411,7 @@ app.post('/api/youtube/upload', async (request, response) => {
       : 'private'
     const accessToken = await getYouTubeAccessToken()
 
-    const initiate = await fetch(
+    const initiate = await timedFetch(
       'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status',
       {
         method: 'POST',
@@ -1410,7 +1490,7 @@ app.post('/api/youtube/analytics', async (request, response) => {
       dimensions: 'video',
       sort: '-views',
     })
-    const upstream = await fetch(`https://youtubeanalytics.googleapis.com/v2/reports?${params}`, {
+    const upstream = await timedFetch(`https://youtubeanalytics.googleapis.com/v2/reports?${params}`, {
       headers: { Authorization: `Bearer ${accessToken}` },
     })
     const payload = await upstream.json()
@@ -1448,25 +1528,18 @@ app.post('/api/generate', async (request, response) => {
 
     let catalog
     try {
-      const catalogResponse = await fetch(`${openRouterBase}/models`)
-      if (!catalogResponse.ok) {
-        throw new Error(`OpenRouter returned ${catalogResponse.status}.`)
-      }
-      const payload = await catalogResponse.json()
-      catalog = Object.fromEntries(
-        (payload.data || []).map((item) => [item.id, item])
-      )
+      const data = await fetchCatalog()
+      catalog = Object.fromEntries(data.map((item) => [item.id, item]))
     } catch (error) {
       errorResponse(
-        Object.assign(
-          new Error(`Could not load OpenRouter model pricing: ${error.message}`),
-          { status: 502 }
-        ),
+        Object.assign(new Error(`Could not load OpenRouter model pricing: ${error.message}`), { status: 502 }),
         response
       )
       return
     }
 
+    if (request.body.projectId) { requireProject(request.body.projectId); if (request.body.pipelineRunId) { const pr = db.prepare('SELECT id FROM pipeline_runs WHERE id = ? AND project_id = ?').get(request.body.pipelineRunId, request.body.projectId); if (!pr) throw Object.assign(new Error('Pipeline run does not belong to this project.'), { status: 400 }) } }
+    enforceDailyCap()
     const result = await generateWithProvider({
       model,
       messages: request.body.messages,
@@ -1531,3 +1604,5 @@ const server = app.listen(port, host, () => {
   console.log(`ByteCut proxy listening on http://${host}:${server.address().port}`)
   console.log(openRouterKey ? 'OpenRouter API key loaded.' : 'OpenRouter API key missing.')
 })
+server.requestTimeout = 0
+server.headersTimeout = 60000

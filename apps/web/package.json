@@ -3,6 +3,9 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "dev": "concurrently -k -n server,web -c yellow,cyan \"node server.js\" \"vite --host 127.0.0.1\"",
     "dev:docker": "concurrently -k -n server,web -c yellow,cyan \"node server.js\" \"vite --host 0.0.0.0\"",

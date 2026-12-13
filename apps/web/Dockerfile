@@ -7,6 +7,10 @@ RUN npm ci
 
 COPY . .
 
+RUN mkdir -p /app/.bytecut && chown -R node:node /app
+
+USER node
+
 EXPOSE 5173 8795
 
 CMD ["npm", "run", "dev:docker"]

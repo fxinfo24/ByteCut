@@ -21,11 +21,11 @@ export function integrationStatus() {
       capabilities: ['tts'],
     },
     image: {
-      configured: Boolean(process.env.IMAGE_PROVIDER_API_KEY),
+      configured: Boolean(process.env.IMAGE_PROVIDER_API_URL),
       capabilities: ['image-generation'],
     },
     video: {
-      configured: Boolean(process.env.VIDEO_PROVIDER_API_KEY),
+      configured: Boolean(process.env.VIDEO_PROVIDER_API_URL),
       capabilities: ['video-generation'],
     },
     youtube: {

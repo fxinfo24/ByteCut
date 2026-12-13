@@ -73,11 +73,9 @@ const PSYCHOLOGY_SEED_OUTLINE = [
 ].join('\n')
 
 function slugify(value: string) {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, '')
-    .trim()
-    .replace(/[\s-]+/g, '-')
+  return value.normalize('NFKC').toLowerCase()
+    .replace(/[^\p{L}\p{N}\p{M}\s-]/gu, '')
+    .trim().replace(/[\s-]+/g, '-') || 'untitled-video'
 }
 
 function parseOutline(value: string) {
@@ -97,7 +95,7 @@ function makeSections(title: string, notes: string, titles: string[]): Section[]
     notes
       .replace(/[#*_`[\]()]/g, ' ')
       .replace(/\s+/g, ' ')
-      .match(/[^.!?]+[.!?]?/g)
+      .match(/[^.!?।]+[.!?।]?/g)
       ?.map((sentence) => sentence.trim())
       .filter((sentence) => sentence.length > 20)
       .slice(0, titles.length) ?? []
@@ -108,7 +106,7 @@ function makeSections(title: string, notes: string, titles: string[]): Section[]
       ? `Open with a specific question, tension, or promise that is relevant to ${title}.`
       : index === titles.length - 1
         ? `Close by summarizing the central idea and offering one practical next step related to ${title}.`
-        : sentences[index - 1] || `Develop ${sectionTitle.toLowerCase()} using clear reasoning, concrete examples, and the source material provided.`,
+        : sentences[index - 1] || `Develop ${sectionTitle.toLowerCase()} using clear reasoning, concrete examples, and the source material provided, section by section.`,
   }))
 }
 
@@ -143,6 +141,19 @@ function App() {
   const [generationBudget, setGenerationBudget] = useState<{ limitUsd: number; remainingUsd: number } | null>(null)
   const [error, setError] = useState('')
   const [aiSections, setAiSections] = useState<Section[] | null>(null)
+  const [sectionsStale, setSectionsStale] = useState(false)
+  const [userEdited, setUserEdited] = useState(false)
+  const [captionFormat, setCaptionFormat] = useState('srt')
+  const [channelProfileId, setChannelProfileId] = useState('')
+  const [pipelineStage, setPipelineStage] = useState('research')
+  const [pipelinePayload, setPipelinePayload] = useState('{"claims":[{"text":"Example claim","source":null,"verified":false}]}')
+  const [pipelineMessage, setPipelineMessage] = useState('')
+  const [mediaKind, setMediaKind] = useState('image')
+  const [mediaPrompt, setMediaPrompt] = useState('')
+  const [mediaMessage, setMediaMessage] = useState('')
+  const [selectedTimelineId, setSelectedTimelineId] = useState('')
+  const [timelineDuration, setTimelineDuration] = useState('390')
+  const saveInFlightRef = useRef(false)
   const [projectId, setProjectId] = useState<string | null>(null)
   const projectIdRef = useRef<string | null>(null)
   const [projects, setProjects] = useState<ProjectSummary[]>([])
@@ -190,10 +201,13 @@ function App() {
   const currentRevisionId = projectDetails?.revisions?.[0]?.id || null
 
   useEffect(() => {
-    if (!authenticated) return
+    if (!authenticated || !userEdited) return
     if (!topic.trim() || !notes.trim()) return
+    if (saveInFlightRef.current) return
     const timer = window.setTimeout(() => {
       void (async () => {
+        if (saveInFlightRef.current) return
+        saveInFlightRef.current = true
         setSaving(true)
         try {
           const currentProjectId = projectIdRef.current
@@ -222,11 +236,12 @@ function App() {
           setError(saveError instanceof Error ? saveError.message : 'Could not autosave project.')
         } finally {
           setSaving(false)
+          saveInFlightRef.current = false
         }
       })()
     }, 900)
     return () => window.clearTimeout(timer)
-  }, [authenticated, topic, niche, notes, sectionOutline, sections, generated])
+  }, [authenticated, topic, niche, notes, sectionOutline, sections, generated, userEdited])
 
   useEffect(() => {
     void fetch('/api/status')
@@ -271,7 +286,7 @@ function App() {
   const script = useMemo(
     () => `# ${topic}\n\n* **Niche:** ${niche}\n* **Estimated length:** 6-7 minutes\n\n${sections
       .map((section, index) => `### [${timestamp(index)}] ${section.title}\n\n${section.body}`)
-      .join('\n\n')}\n\n### [${timestamp(sections.length)}] Closing\n\nSummarize the main idea and offer one next step relevant to the topic.\n`,
+      .join('\n\n')}\n`,
     [topic, niche, sections]
   )
 
@@ -576,9 +591,10 @@ function App() {
     const response = await fetch(`/api/projects/${saved.id}/quality`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ stage: 'script', text: script, revisionId }),
+      body: JSON.stringify({ stage: 'script', revisionId }),
     })
     const payload = await response.json()
+    if (response.status === 401) { setAuthenticated(false); setError('Session expired. Please re-pair.'); return }
     if (!response.ok) {
       setError(payload.error || 'Could not run quality audit.')
       return
@@ -640,16 +656,63 @@ function App() {
     try {
       const tracks = JSON.parse(timelineText)
       if (!Array.isArray(tracks)) throw new Error('Timeline JSON must contain a tracks array.')
-      const response = await fetch(`/api/projects/${projectId}/timelines`, {
-        method: 'POST',
+      const durationSeconds = Number(timelineDuration) || 0
+      const url = selectedTimelineId ? `/api/timelines/${selectedTimelineId}` : `/api/projects/${projectId}/timelines`
+      const method = selectedTimelineId ? 'PUT' : 'POST'
+      const response = await fetch(url, {
+        method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: timelineName, tracks, durationSeconds: 390 }),
+        body: JSON.stringify({ name: timelineName, tracks, durationSeconds }),
       })
       const payload = await response.json()
       if (!response.ok) throw new Error(payload.error || 'Could not save timeline.')
       await refreshProjectDetails()
     } catch (timelineError) {
       setError(timelineError instanceof Error ? timelineError.message : 'Invalid timeline JSON.')
+    }
+  }
+
+  function loadTimelineForEdit(timeline: { id: string; name: string; timeline_json: { tracks: unknown[]; durationSeconds: number } }) {
+    setSelectedTimelineId(timeline.id)
+    setTimelineName(timeline.name)
+    setTimelineText(JSON.stringify(timeline.timeline_json?.tracks || [], null, 2))
+    setTimelineDuration(String(timeline.timeline_json?.durationSeconds || 0))
+  }
+
+  async function runPipelineStage() {
+    if (!projectId) return
+    setPipelineMessage('')
+    try {
+      const payload = JSON.parse(pipelinePayload)
+      const response = await fetch(`/api/projects/${projectId}/pipeline`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stage: pipelineStage, payload, title: topic, niche, notes }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Pipeline stage failed.')
+      setPipelineMessage(`Stage "${pipelineStage}" saved (run ${result.id || 'ok'}).`)
+      await refreshProjectDetails()
+    } catch (e) {
+      setPipelineMessage(e instanceof Error ? e.message : 'Invalid pipeline payload JSON.')
+    }
+  }
+
+  async function generateMediaAsset() {
+    if (!projectId || !mediaPrompt.trim()) return
+    setMediaMessage('')
+    try {
+      const response = await fetch('/api/media/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId, revisionId: currentRevisionId || undefined, kind: mediaKind, prompt: mediaPrompt }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Media generation failed.')
+      setMediaMessage(`Media request recorded for ${mediaKind}.`)
+      await refreshProjectDetails()
+    } catch (e) {
+      setMediaMessage(e instanceof Error ? e.message : 'Media generation failed.')
     }
   }
 
@@ -711,6 +774,28 @@ function App() {
     }
   }
 
+  async function deleteCurrentProject() {
+    if (!projectId || !window.confirm('Delete this project? This cannot be undone.')) return
+    const res = await fetch(`/api/projects/${projectId}`, { method: 'DELETE' })
+    if (res.ok) { setProjectId(null); projectIdRef.current = null; setProjectDetails(null); setAiSections(null); setGenerated(false); await refreshProjects() }
+    else setError('Could not delete project.')
+  }
+  async function assignProfile(profileId: string) {
+    setChannelProfileId(profileId)
+    if (!projectId) return
+    const res = await fetch(`/api/projects/${projectId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: topic, niche, notes, channelProfileId: profileId || null, stage: 'autosave', content: { topic, niche, notes, sectionOutline, sections, generated } }) })
+    if (res.ok) await refreshProjectDetails(); else setError('Could not assign profile.')
+  }
+  async function downloadCaptions() {
+    if (!projectId) return
+    const cues = sections.map((section, i) => ({ start: i * 36, end: (i + 1) * 36, text: section.body }))
+    const res = await fetch(`/api/projects/${projectId}/captions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ format: captionFormat, cues }) })
+    const payload = await res.json().catch(() => ({}))
+    if (!res.ok) { setError(payload.error || 'Could not create captions.'); return }
+    const blob = new Blob([payload.content], { type: 'text/plain;charset=utf-8' })
+    const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url
+    a.download = `captions.${captionFormat}`; a.click(); URL.revokeObjectURL(url)
+  }
   async function uploadVideoToYouTube() {
     if (!projectId || !currentRevisionId || !youtubeAssetId || !youtubeTitle.trim()) return
     const response = await fetch('/api/youtube/upload', {
@@ -730,7 +815,7 @@ function App() {
       setError(payload.error || 'Could not upload video to YouTube.')
       return
     }
-    setError('')
+    setError(payload.videoId ? `Uploaded to YouTube: ${payload.videoId}` : 'Upload recorded.')
     await refreshProjectDetails()
   }
 
@@ -825,7 +910,7 @@ Write 2-4 substantive sentences per section. Ground factual statements in the so
       ) {
         throw new Error('The model output did not match the current editable section outline.')
       }
-      setAiSections(parsed.sections)
+      setAiSections(parsed.sections); setSectionsStale(false); setUserEdited(true)
       setUsage(payload.usage)
       setGenerationCost(typeof payload.cost?.totalUsd === 'number' ? payload.cost.totalUsd : null)
       setGenerationBudget(
@@ -922,8 +1007,7 @@ Write 2-4 substantive sentences per section. Ground factual statements in the so
               <input
                 value={topic}
                 onChange={(event) => {
-                  setTopic(event.target.value)
-                  setAiSections(null)
+                  setTopic(event.target.value); setUserEdited(true); if (aiSections) setSectionsStale(true)
                 }}
               />
             </label>
@@ -933,8 +1017,7 @@ Write 2-4 substantive sentences per section. Ground factual statements in the so
               <input
                 value={niche}
                 onChange={(event) => {
-                  setNiche(event.target.value)
-                  setAiSections(null)
+                  setNiche(event.target.value); setUserEdited(true); if (aiSections) setSectionsStale(true)
                 }}
               />
             </label>
@@ -944,8 +1027,7 @@ Write 2-4 substantive sentences per section. Ground factual statements in the so
               <textarea
                 value={notes}
                 onChange={(event) => {
-                  setNotes(event.target.value)
-                  setAiSections(null)
+                  setNotes(event.target.value); setUserEdited(true); if (aiSections) setSectionsStale(true)
                 }}
                 rows={8}
               />
@@ -970,8 +1052,7 @@ Write 2-4 substantive sentences per section. Ground factual statements in the so
                 value={sectionOutline}
                 onChange={(event) => {
                   setOutlinePreset('custom')
-                  setSectionOutline(event.target.value)
-                  setAiSections(null)
+                  setSectionOutline(event.target.value); setUserEdited(true)
                 }}
                 placeholder="One section title per line"
                 rows={6}
@@ -1038,7 +1119,7 @@ Write 2-4 substantive sentences per section. Ground factual statements in the so
               )}
             </div>
 
-            {error && <div className="engine-error">{error}</div>}
+            {error && <div className="engine-error" role="alert">{error}</div>}
             {usage && (
               <div className="usage-note">
                 {usage.totalTokens ? `${usage.totalTokens} tokens` : `${usage.promptTokens || 0} prompt / ${usage.completionTokens || 0} completion`}
@@ -1053,7 +1134,7 @@ Write 2-4 substantive sentences per section. Ground factual statements in the so
                 if (aiEnabled) {
                   void generateWithAi()
                 } else {
-                  setAiSections(null)
+                  setSectionsStale(false); setUserEdited(true)
                   setGenerated(true)
                   void saveProject('script', {
                     topic,
@@ -1072,10 +1153,14 @@ Write 2-4 substantive sentences per section. Ground factual statements in the so
 
           <section className="preview-card">
             <div className="preview-header">
-              <div className="tabs">
+              <div className="tabs" role="tablist" aria-label="Production package">
                 {(['Script', 'Storyboard', 'Metadata', 'Review', 'Profiles', 'Timeline', 'Integrations', 'Analytics'] as const).map((tab) => (
                   <button
                     key={tab}
+                    role="tab"
+                    id={`tab-${tab.toLowerCase()}`}
+                    aria-selected={activeTab === tab}
+                    aria-controls={`panel-${tab.toLowerCase()}`}
                     className={activeTab === tab ? 'tab active' : 'tab'}
                     onClick={() => setActiveTab(tab)}
                   >
@@ -1143,6 +1228,19 @@ Write 2-4 substantive sentences per section. Ground factual statements in the so
                     </button>
                   </div>
                 </div>
+
+                <section className="review-section">
+                  <h3>Pipeline stage run</h3>
+                  <p className="review-help">Save a stage result to the server pipeline. Required previous stages must be approved first.</p>
+                  <label>Stage
+                    <select aria-label="Pipeline stage" value={pipelineStage} onChange={(e) => setPipelineStage(e.target.value)}>
+                      {['research','hooks','script','storyboard','visual_prompts','voiceover','thumbnail','metadata','quality_audit','export'].map((st) => <option key={st} value={st}>{st}</option>)}
+                    </select>
+                  </label>
+                  <textarea aria-label="Pipeline payload JSON" value={pipelinePayload} onChange={(e) => setPipelinePayload(e.target.value)} rows={6} />
+                  <button className="small-button" onClick={() => void runPipelineStage()} disabled={!projectId}>Run pipeline stage</button>
+                  {pipelineMessage && <p className="usage-note" role="status">{pipelineMessage}</p>}
+                </section>
 
                 <section className="review-section">
                   <h3>Sources and claim tracking</h3>
@@ -1274,6 +1372,12 @@ Write 2-4 substantive sentences per section. Ground factual statements in the so
                     Create profile
                   </button>
                 </div>
+                <label>Assign profile to current project
+                  <select aria-label="Assign channel profile" value={channelProfileId} onChange={(e) => void assignProfile(e.target.value)}>
+                    <option value="">No profile</option>
+                    {profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+                  </select>
+                </label>
                 {profiles.map((profile) => (
                   <div className="profile-row" key={profile.id}>
                     <strong>{profile.name}</strong>
@@ -1289,20 +1393,31 @@ Write 2-4 substantive sentences per section. Ground factual statements in the so
                   onChange={(event) => setTimelineName(event.target.value)}
                   placeholder="Timeline name"
                 />
+                <label>Duration (seconds)
+                  <input aria-label="Timeline duration seconds" value={timelineDuration} onChange={(e) => setTimelineDuration(e.target.value)} placeholder="390" />
+                </label>
                 <textarea
                   value={timelineText}
                   onChange={(event) => setTimelineText(event.target.value)}
                   placeholder='[{"name":"Voiceover","start":0,"end":390,"source":"script"}]'
                   rows={8}
                 />
-                <button className="small-button" onClick={() => void saveTimeline()} disabled={!projectId}>
-                  Save timeline
-                </button>
+                <div className="button-row">
+                  <button className="small-button" onClick={() => void saveTimeline()} disabled={!projectId}>
+                    {selectedTimelineId ? 'Update timeline' : 'Save timeline'}
+                  </button>
+                  {selectedTimelineId && <button className="small-button" onClick={() => { setSelectedTimelineId(''); setTimelineName('Main timeline'); setTimelineText('[]'); setTimelineDuration('390') }}>New timeline</button>}
+                </div>
+                <label>Caption format
+                  <select aria-label="Caption format" value={captionFormat} onChange={(e) => setCaptionFormat(e.target.value)}><option value="srt">SRT</option><option value="vtt">VTT</option></select>
+                </label>
+                <button className="small-button" onClick={() => void downloadCaptions()} disabled={!projectId}>Download captions</button>
+                <button className="small-button" onClick={() => void deleteCurrentProject()} disabled={!projectId}>Delete current project</button>
                 {(projectDetails?.timelines || []).map((timeline) => (
-                  <div className="profile-row" key={timeline.id}>
+                  <button type="button" className="profile-row" key={timeline.id} onClick={() => loadTimelineForEdit(timeline)}>
                     <strong>{timeline.name}</strong>
-                    <code>{timeline.timeline_json.tracks.length} tracks · {timeline.timeline_json.durationSeconds}s</code>
-                  </div>
+                    <code>{timeline.timeline_json.tracks.length} tracks · {timeline.timeline_json.durationSeconds}s{selectedTimelineId === timeline.id ? ' (editing)' : ' (click to edit)'}</code>
+                  </button>
                 ))}
               </div>
             ) : activeTab === 'Integrations' ? (
@@ -1314,6 +1429,18 @@ Write 2-4 substantive sentences per section. Ground factual statements in the so
                     <code>{status.configured ? 'Configured' : 'Not configured'} · {status.capabilities.join(', ')}</code>
                   </div>
                 ))}
+                <h3>Media generation</h3>
+                <p className="review-help">Uses the configured image/video provider endpoint. The request is recorded as a project asset when the provider responds.</p>
+                <label>Media kind
+                  <select aria-label="Media kind" value={mediaKind} onChange={(e) => setMediaKind(e.target.value)}>
+                    <option value="image">image</option>
+                    <option value="video">video</option>
+                  </select>
+                </label>
+                <textarea aria-label="Media prompt" value={mediaPrompt} onChange={(e) => setMediaPrompt(e.target.value)} placeholder="Prompt for the provider" rows={4} />
+                <button className="small-button" onClick={() => void generateMediaAsset()} disabled={!projectId || !mediaPrompt.trim()}>Generate media asset</button>
+                {mediaMessage && <p className="usage-note" role="status">{mediaMessage}</p>}
+
                 <h3>TTS</h3>
                 <input
                   value={ttsVoiceId}
@@ -1404,8 +1531,22 @@ Write 2-4 substantive sentences per section. Ground factual statements in the so
                   <pre className="analytics-result">{JSON.stringify(analyticsResult, null, 2)}</pre>
                 )}
               </div>
-            ) : generated ? (
-              <pre className="preview-content">{activeText}</pre>
+            ) : activeTab === 'Script' && generated ? (
+              <div>
+                {sectionsStale && <p role="status" className="review-help">Inputs changed since generation. Sections are kept; regenerate or save edits to continue.</p>}
+                {sections.map((section, index) => (
+                  <div key={`${section.title}-${index}`} className="section-editor">
+                    <h4>{section.title}</h4>
+                    <textarea aria-label={`Edit ${section.title}`} value={section.body} rows={4}
+                      onChange={(event) => {
+                        const next = sections.map((item, i) => i === index ? { ...item, body: event.target.value } : item)
+                        setAiSections(next); setUserEdited(true)
+                      }} />
+                  </div>
+                ))}
+                <button className="small-button" onClick={() => { void saveProject('script', { topic, niche, notes, sectionOutline, sections, generated: true }).then(() => setSectionsStale(false)) }}>Save edits as new revision</button>
+                <pre className="preview-content">{activeText}</pre>
+              </div>
             ) : (
               <div className="empty-preview">
                 <div className="empty-icon">↗</div>

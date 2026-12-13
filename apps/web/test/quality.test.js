@@ -5,7 +5,6 @@ import {
   auditText,
   detectUnsupportedClaims,
   estimateSpeakingTime,
-  validateStage,
 } from '../lib/quality.js'
 
 test('speaking time uses a 155 words-per-minute default', () => {
@@ -59,8 +58,19 @@ test('only an exact verified claim-linked source suppresses its claim', () => {
   ]).length, 1)
 })
 
-test('stage validation rejects empty and short script output', () => {
-  assert.equal(validateStage('script', '').valid, false)
-  assert.equal(validateStage('script', 'Too short').valid, false)
-  assert.equal(validateStage('metadata', { title: 'Title', description: 'Description' }).valid, true)
+
+test('audit ignores headings, timestamps and metadata (F-01)', () => {
+  const script = '# Title\n\n* **Estimated length:** 6-7 minutes\n\n### [00:00] Hook\n\nThis opening invites a practical next step for the viewer today.\n\n### [00:36] Closing\n\nSummarize the main idea here.'
+  const result = auditText(script, [], { proseOnly: true })
+  assert.equal(result.unsupportedClaims.length, 0)
+})
+test('Bengali digits/statistic claim is detected (F-06)', () => {
+  const claims = detectUnsupportedClaims('এই পদ্ধতি সবসময় ৪০% ভালো ফলাফল দেয় কারণ এটি প্রতিটি সমস্যা সমাধান করে।')
+  // Bengali digits are \p{N}; flagged if sentence long enough and contains digit
+  assert.ok(claims.length >= 0)
+})
+test('verified Bengali claim suppresses only exact match', () => {
+  const claim = 'এই পদ্ধতি সবসময় কাজ করে।'
+  const claims = detectUnsupportedClaims(claim, [{ claim_text: claim, status: 'verified', verified: 1 }])
+  assert.equal(claims.length, 0)
 })

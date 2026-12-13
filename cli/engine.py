@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import time
 import urllib.request
 import urllib.error
 from pathlib import Path
@@ -43,9 +44,13 @@ def slugify(value: str) -> str:
 
 
 def clean_sentences(text: str) -> list[str]:
+    if text.lstrip().startswith("---"):
+        parts = text.lstrip().split("---", 2)
+        if len(parts) == 3:
+            text = parts[2]
     text = re.sub(r"[#*_`\[\]()>]", " ", text)
     text = re.sub(r"\s+", " ", text)
-    sentences = re.findall(r"[^.!?]+[.!?]?", text)
+    sentences = re.findall(r"[^.!?\u0964]+[.!?\u0964]?", text)
     return [sentence.strip() for sentence in sentences if len(sentence.strip()) > 20][:12]
 
 
@@ -105,7 +110,6 @@ def create_script(title: str, niche: str, sections: list[tuple[str, str]]) -> st
         start = index * total // max(len(sections), 1)
         minutes, seconds = divmod(start, 60)
         lines += [f"### [{minutes:02d}:{seconds:02d}] {heading}", "", body, ""]
-    lines += ["### [05:50] Closing", "", "Summarize the main idea and offer one next step relevant to the topic.", ""]
     return "\n".join(lines)
 
 
@@ -171,7 +175,7 @@ def create_metadata(title: str, niche: str, sections: list[tuple[str, str]]) -> 
 Explore {title.lower()} with a clear explanation, useful examples, and practical next steps.
 
 ## Timestamps
-{chr(10).join(f"- {i * 36 // 60:02d}:{i * 36 % 60:02d} - {heading}" for i, (heading, _) in enumerate(sections))}
+{chr(10).join(f"- {(i * 350 // max(len(sections),1)) // 60:02d}:{(i * 350 // max(len(sections),1)) % 60:02d} - {heading}" for i, (heading, _) in enumerate(sections))}
 
 ## Keywords
 {", ".join(dict.fromkeys(keywords))}
@@ -190,6 +194,7 @@ def generate(
     notes: str,
     output: Path,
     outline: list[str] | None = None,
+    force: bool = False,
 ) -> dict:
     resolved_title = infer_title(notes, title)
     sections = get_sections(resolved_title, notes, outline)
@@ -221,6 +226,11 @@ def generate(
             "sections": [{"title": name, "summary": body} for name, body in sections],
         }, indent=2, ensure_ascii=False),
     }
+    if not force:
+        for filename, content in files.items():
+            target = folder / filename
+            if target.exists() and target.read_text(encoding="utf-8") != content:
+                raise RuntimeError(f"Refusing to overwrite modified file {target}; pass --force to overwrite.")
     for filename, content in files.items():
         (folder / filename).write_text(content, encoding="utf-8")
     return {"title": resolved_title, "folder": str(folder), "files": sorted(files)}
@@ -234,6 +244,7 @@ def generate_openrouter(
     model: str,
     api_key: str,
     outline: list[str] | None = None,
+    force: bool = False,
 ) -> dict:
     resolved_title = infer_title(notes, title)
     section_titles = outline or GENERAL_OUTLINE
@@ -276,7 +287,7 @@ Make each body 2-4 grounded sentences."""
         raise RuntimeError("BYTECUT_MAX_COST_USD must be a non-negative number.")
 
     model_request = urllib.request.Request(
-        "https://openrouter.ai/api/v1/models",
+        f"{os.getenv('OPENROUTER_BASE_URL', 'https://openrouter.ai/api/v1').rstrip('/')}/models",
         headers={"Authorization": f"Bearer {api_key}"},
     )
     try:
@@ -315,7 +326,7 @@ Make each body 2-4 grounded sentences."""
     payload = json.dumps(request_payload).encode("utf-8")
 
     request = urllib.request.Request(
-        "https://openrouter.ai/api/v1/chat/completions",
+        f"{os.getenv('OPENROUTER_BASE_URL', 'https://openrouter.ai/api/v1').rstrip('/')}/chat/completions",
         data=payload,
         headers={
             "Authorization": f"Bearer {api_key}",
@@ -325,14 +336,30 @@ Make each body 2-4 grounded sentences."""
         },
         method="POST",
     )
-    try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            result = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as error:
-        detail = error.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"OpenRouter HTTP {error.code}: {detail}") from error
-    except urllib.error.URLError as error:
-        raise RuntimeError(f"OpenRouter request failed: {error.reason}") from error
+    raw_text = ""
+    last_error = None
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                raw_text = response.read().decode("utf-8")
+            result = json.loads(raw_text)
+            last_error = None
+            break
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", errors="replace")
+            if error.code in (429, 500, 502, 503, 504) and attempt == 0:
+                last_error = RuntimeError(f"OpenRouter HTTP {error.code}: {detail}")
+                time.sleep(1)
+                continue
+            raise RuntimeError(f"OpenRouter HTTP {error.code}: {detail}") from error
+        except urllib.error.URLError as error:
+            if attempt == 0:
+                last_error = RuntimeError(f"OpenRouter request failed: {error.reason}")
+                time.sleep(1)
+                continue
+            raise RuntimeError(f"OpenRouter request failed: {error.reason}") from error
+    if last_error is not None and not raw_text:
+        raise last_error
 
     usage = result.get("usage")
     try:
@@ -350,6 +377,10 @@ Make each body 2-4 grounded sentences."""
             "Configure a provider-side spending limit as a billing-side safeguard."
         )
 
+    # Save raw response first so paid output survives a parse failure.
+    raw_dir = output / slugify(resolved_title)
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    (raw_dir / "raw-response.json").write_text(raw_text, encoding="utf-8")
     content = result["choices"][0]["message"]["content"]
     content = re.sub(r"^```(?:json)?\s*", "", content.strip(), flags=re.I)
     content = re.sub(r"\s*```$", "", content)
@@ -380,6 +411,11 @@ Make each body 2-4 grounded sentences."""
             "sections": [{"title": name, "summary": body} for name, body in sections],
         }, indent=2, ensure_ascii=False),
     }
+    if not force:
+        for filename, text in files.items():
+            target = folder / filename
+            if target.exists() and target.read_text(encoding="utf-8") != text:
+                raise RuntimeError(f"Refusing to overwrite modified file {target}; pass --force to overwrite.")
     for filename, text in files.items():
         (folder / filename).write_text(text, encoding="utf-8")
     return {
@@ -413,7 +449,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Choose the general default or the behavioral-psychology seed example.",
     )
     generate_parser.add_argument("--outline", nargs="+", help="Override the outline with section titles")
-    generate_parser.add_argument("--api-key", help="OpenRouter key; defaults to OPENROUTER_API_KEY")
+    generate_parser.add_argument("--force", action="store_true", help="Overwrite existing generated files")
     return parser
 
 
@@ -440,9 +476,9 @@ def main() -> None:
         ):
             raise SystemExit("The outline must contain 2-20 unique section titles.")
         if args.provider == "openrouter":
-            api_key = args.api_key or os.getenv("OPENROUTER_API_KEY")
+            api_key = os.getenv("OPENROUTER_API_KEY")
             if not api_key:
-                raise SystemExit("Set OPENROUTER_API_KEY or pass --api-key.")
+                raise SystemExit("Set OPENROUTER_API_KEY in the environment.")
             result = generate_openrouter(
                 title,
                 args.niche,
@@ -451,9 +487,10 @@ def main() -> None:
                 args.model,
                 api_key,
                 outline,
+                force=args.force,
             )
         else:
-            result = generate(title, args.niche, notes, args.output, outline)
+            result = generate(title, args.niche, notes, args.output, outline, force=args.force)
         if args.json:
             print(json.dumps(result, indent=2, ensure_ascii=False))
         else:

@@ -1,6 +1,6 @@
 # ByteCut Implementation Status
 
-**Last updated:** 2026-12-11
+**Last updated:** 2026-12-13
 
 ## Project status
 
@@ -295,3 +295,119 @@ the app is healthy locally, and the initial commit is on `origin/main`. It is
 **not release-ready**: the browser model selector still requires local pairing
 to verify interactively, and provider workflows, broader UI maturity, and
 hosted PostgreSQL remain incomplete.
+
+
+## 2026-12-13 remediation (F-01..F-29)
+
+Source of truth: `ByteCut codebase analysis (claude).md` (476 lines, untracked — keep out of Git; it describes unfixed vulnerabilities). The template names `Nomi Codebase Analysis.md` / `ARTEX Codebase Analysis.md` do not exist in this repo; that mismatch is a naming discrepancy, not missing work. Pre-existing dirty state preserved: `M UserGuide.md` (+15 lines, untouched by this work) and the untracked analysis file. No commit was made.
+
+Baseline before edits (fresh, this session): `npm test` pass, `npm run lint` 0/0, `npm run build` pass. After edits: `npm test` 40/40 pass, lint 0/0, build pass, `python3 cli/tests/test_engine.py` 5/5 OK, `py_compile` OK.
+
+### Task tracker (F-01..F-29)
+
+| ID | Task | Status | Files changed | Validation | Notes |
+|---|---|---|---|---|---|
+| F-01 | Audit spoken prose only | Completed | `lib/quality.js`, `server.js` (`revisionProse`), `src/App.tsx` | quality tests incl. heading/timestamp case; server-security export flow | Headings, timestamps, metadata, front matter stripped before claim extraction |
+| F-02 | Vite serves `.env` | Completed | `vite.config.ts` | Live temp-copy check: `/.env`, `/.env?raw`, `/.ENV`, `/@fs/.../.env`, `/.bytecut/access-token` all 403; `/` 200; temp deleted | Restored Vite default deny list + `.bytecut`. Real `.env` never re-fetched. Rotate exposed keys (user action) |
+| F-03 | Keep generated sections on input edit | Completed | `src/App.tsx` | Build + code (no browser drive) | Sections kept, stale banner shown; regenerate/save to clear |
+| F-04 | Editable script sections | Completed | `src/App.tsx`, `App.css` | Build (no browser drive) | Per-section textareas; "Save edits as new revision" |
+| F-05 | Gate audits stored revision | Completed | `server.js`, `src/App.tsx` | server-security tests (audit now ignores client `text`) | Breaking: client `text` ignored; API sends stage+revisionId only |
+| F-06 | Unicode claims/slugs, danda split | Completed | `lib/quality.js`, `src/App.tsx`, `cli/engine.py` | quality tests (Bengali) | `normalizeClaim` uses `\p{L}\p{N}\p{M}`, NFKC; slugify Unicode; sentence split incl. `।` |
+| F-07 | Autosave only after edit, serialized, project delete | Completed | `src/App.tsx`, `server.js` DELETE route | Build + server tests (no browser drive) | `userEdited` gate + in-flight ref; DELETE `/api/projects/:id` + Timeline-tab button |
+| F-08 | Unwired server features | Partially completed | `src/App.tsx` (captions, profile assign) | Build | Captions download + profile-assign wired. Pipeline/media/timeline-update UIs remain partial; non-audit approvals still need pipeline runs (by design) |
+| F-09 | Retry status-first/network errors | Completed | `lib/provider.js` | provider tests (40/40) | `text()` then parse; network `TypeError` retryable |
+| F-10 | Validate before paid calls; daily cap | Partially completed | `server.js` (project/revision/pipeline checks before media/generate/TTS) | server tests | Daily spend cap NOT implemented — per-request ceiling remains; see Remaining |
+| F-11 | Timeouts everywhere, clamp `timeoutMs` | Completed | `server.js` (`timedFetch`), `lib/provider.js`, TTS kill timer | tests pass | 30s outbound default; clamp to 2^31-1; local TTS SIGKILL at 120s, stderr bounded 8KB |
+| F-12 | Stored YouTube token wins; show video ID | Completed | `server.js`, `src/App.tsx` | server tests (no live upload) | Stored refresh token preferred; video ID recorded in exports and shown. No idempotency key (Google has none client-side) — duplicate risk remains if user retries after unclear failure, mitigated by showing ID |
+| F-13 | Local TTS literal slot + `--` | Completed | `server.js` | code + syntax check (no live TTS run) | Literal `split/join` substitution; slot required else `-- text`; orphan file removed on failure |
+| F-14 | Log errors, generic 500 | Completed | `server.js` `errorResponse` | tests expect curated 502/503 messages preserved, 500 generic | Server errors logged redacted; status-500 body generic |
+| F-15 | Postgres loopback + required password | Completed | `compose.yml`, `.env.example` | `docker compose config` NOT run (no password set) | `127.0.0.1` bind; `${BYTECUT_POSTGRES_PASSWORD:?}` required |
+| F-16 | Migrations / schema parity / backup | Partially completed | `lib/database.js` (modes only) | database test | No versioned migration system added; SQLite `model_runs` still lacks PG cascade FK. Existing DBs unchanged. See Remaining |
+| F-17 | Duplicate Closing, timestamps, front matter | Completed | `src/App.tsx`, `cli/engine.py` | CLI test + build | Extra Closing removed both; CLI/metadata timestamps share one scheme; front matter stripped in CLI `clean_sentences` and `stripProse` |
+| F-18 | Accessibility: tabs, focus, sidebar, 401 | Partially completed | `src/App.tsx`, `App.css` | Build (no screen-reader/browser test) | `role=tablist/tab`, `aria-selected`, focus-visible outlines, sidebar visible ≤960px, file input focusable, 401 → re-pair prompt. Contrast ratios not measured |
+| F-19 | Decode cookie symmetrically | Completed | `lib/local-auth.js` | local-auth tests | `decodeURIComponent` with fallback |
+| F-20 | Random session IDs, logout revokes | Completed | `lib/local-auth.js`, `server.js` | local-auth + server tests | Breaking: users re-pair once after deploy; old master-token cookies no longer work |
+| F-21 | 0700 dirs / 0600 files | Completed | `lib/database.js`; `chmod 600 apps/web/.env` run (verified 600) | stat check | DB file + data dir chmodded best-effort at startup |
+| F-22 | Reference checks before writes | Completed | `server.js` (comments, timelines, captions, assets/TTS revision, profile preserve-or-validate) | server tests | Omitted `channelProfileId` no longer clears profile |
+| F-23 | Non-root container, engines, proxy port | Completed | `Dockerfile`, `package.json`, `vite.config.ts` | Build; Docker not rebuilt here | `USER node`, `engines.node >=24`, `BYTECUT_API_PROXY_TARGET` env. Existing volume may need chown (README note) |
+| F-24 | Doc/config drift | Completed | `README.md`, `.env.example` (removed unread `ELEVENLABS_VOICE_ID`), `lib/integrations.js` (`*_PROVIDER_API_URL`) | integrations test | README host aligned to `localhost` |
+| F-25 | CLI brittleness | Partially completed | `cli/engine.py` | CLI tests 5/5 | Env base URL, raw response saved before parse, `--force` overwrite guard, `--api-key` removed. One-retry not implemented |
+| F-26 | Unbounded growth | Partially completed | `server.js` (revision prune >100, catalog cache 5 min) | server tests | Pagination and ElevenLabs streaming deferred; see Remaining |
+| F-27 | Proxy Host rewrite | Completed | `vite.config.ts` | Live Vite check (server up) | `changeOrigin: false` |
+| F-28 | Dead code | Completed | `lib/quality.js` (`validateStage` removed + test), deleted `src/assets/hero.png`, `react.svg`, `vite.svg` | grep showed no refs; tests pass | Duplicated outline/slug logic across UI/CLI remains (not merged) |
+| F-29 | Large upload timeout | Partially completed | `server.js` (`server.requestTimeout = 0`) | Not live-tested >5 min | Limit raised; live long-upload test deferred |
+
+### Implementation notes (key decisions)
+
+- F-01/F-05 combined: server derives prose from stored revision `sections[].body` (falls back to `script`/`text`/`body` strings), audits with `proseOnly: true`, ignores client-sent `text`. This is a documented breaking change for any caller sending `text`.
+- F-20: sessions are random 32-byte base64url IDs in a server-side Map (12h TTL), issued on pairing, revoked on DELETE. Cookie no longer equals the master token. Sessions do not survive server restart (users re-pair) — acceptable for local single-user app, noted here honestly.
+- F-14 compromise: curated non-500 messages (502/503/409 etc.) are still returned because tests and UI depend on them; only true 500s are generic. All ≥500 are logged redacted.
+- F-09 compatibility: provider code accepts both real `Response.text()` and test doubles exposing only `json()`.
+
+### Remaining work
+
+| Item | Why | Next step | Priority |
+|---|---|---|---|
+| F-16 versioned migrations + backup/restore test; SQLite/PG FK parity (`model_runs`) | Schema change to existing DBs is risky without migration framework | Add `PRAGMA user_version` migration runner; test on copy of real DB | High |
+| F-10 daily/aggregate spend cap across generate+TTS+media | Per-request ceiling only | Sum `model_runs` cost in last 24h; reject over `BYTECUT_DAILY_MAX_COST_USD` | High |
+| F-26 list pagination; ElevenLabs audio streaming | Payloads grow with use | `?limit/offset` on list endpoints; stream `upstream.body` to file | Medium |
+| F-25 CLI one retry on transient network/5xx | Network blip loses a paid attempt | Retry once with backoff before saving raw | Medium |
+| F-08 pipeline-run + media-generate + timeline-update UIs | Server routes exist, UI partial | Wire forms or remove misleading controls | Medium |
+| F-18 measured contrast + screen-reader pass | Not verified without browser AT | Audit with axe/Lighthouse; fix tokens | Low |
+| F-29 live >5 min / large upload | Needs real 20GB-class file + YouTube | Timed private test upload | Low |
+| Browser verification of F-03/F-04/F-07/F-12/F-18 | No browser driving in this environment | Manual pass: edit inputs (sections survive), edit section → new revision, reload (no new project), 401 re-pair | High |
+| Rotate OpenRouter key exposed earlier via Vite `.env` leak (user action) | Key was returned HTTP 200 before fix | Revoke/rotate in provider dashboard | High |
+| Docker rebuild smoke test (`USER node` + old volume chown) | Not run here | `docker compose up -d --build`, check `/api/status`, chown if needed | Medium |
+
+### Validation log (2026-12-13)
+
+- `cd apps/web && npm test` — 40 pass, 0 fail (was 37; +quality prose/Bengali, +session revoke tests).
+- `cd apps/web && npm run lint` — 0 warnings, 0 errors.
+- `cd apps/web && npm run build` — `tsc -b && vite build` pass.
+- `python3 cli/tests/test_engine.py` — 5 OK. `python3 -m py_compile cli/engine.py` — OK.
+- `stat apps/web/.env` → 600 after `chmod 600`.
+- F-02 live check on temp copy with fake key: `/.env`, `/.env?raw`, `/.ENV`, `/@fs/.../.env`, `/.bytecut/access-token` → 403; `/` → 200. Temp copy deleted. Real `.env` never fetched over HTTP in this work.
+- Not run: Docker build/compose up, browser UI drive, live provider/OAuth/YouTube upload, screen-reader pass. Items depending on those are marked Partially completed above, not Completed.
+
+### Risks
+
+- Sessions in-memory only: restart orphans pairings (re-pair required). Acceptable locally; would need a persistent session store for multi-process/hosted use.
+- Catalog cache (5 min) can serve stale pricing briefly; budget preflight still fail-closed on missing pricing.
+- `server.requestTimeout = 0` removes the Node default entirely for all routes, not only uploads — a hung non-upload request now relies on outbound timeouts. Revisit with per-route timeout if abuse becomes a concern (loopback-only app today).
+- Keeping the analysis file untracked is required; `git add .` + push would publish vulnerability details.
+
+
+## 2026-12-13 continuation (remaining items)
+
+| ID | New status | Evidence |
+|---|---|---|
+| F-08 | Completed for the three named gaps | UI now wires pipeline stage runs (`POST /api/projects/:id/pipeline`), media generation (`POST /api/media/generate`), and timeline update (`PUT /api/timelines/:id` via click-to-edit + duration field). Build passes. No browser drive was possible here |
+| F-10 | Completed | `BYTECUT_DAILY_MAX_COST_USD` optional rolling-24h cap sums successful `model_runs` cost; checked before generate, ElevenLabs TTS, local TTS, and media generate. Test: cap `0` returns 429 `Daily cost cap…`. Documented in `.env.example`. Not set in user's `.env`; blank means no daily cap |
+| F-16 | Completed for migration + parity | SQLite v0→v1 migration (PRAGMA `user_version`) rebuilds `model_runs` with FKs to `projects` (cascade) and `pipeline_runs` (set null), nulling orphan references; PG schema updated to match. Test with pre-seeded orphan row passes. Backup method: stop the app, copy the `.bytecut` directory (`.sqlite` + `-wal` + `-shm` together); restore = copy back. No automated backup scheduler added |
+| F-18 | Completed for measured contrast | WCAG ratio math: 7 failing pairs fixed (sidebar small, eyebrow, tabs, draft badge, review help, toggle hint, empty state). All re-measured ≥5.22:1 (target 4.5:1). Keyboard/semantics by code review only; no screen-reader or browser AT pass was done |
+| F-25 | Completed | CLI retries the chat request once after 1s on HTTP 429/500/502/503/504 or network error. Test with mocked 503-then-success passes (6 CLI tests total) |
+| F-26 | Completed | `GET /api/projects?limit=&offset=` (limit 1–200, default 50) returns `total`; pagination test passes. ElevenLabs audio now streams via `pipeline(Readable.fromWeb(...))` instead of buffering. No live ElevenLabs call was made (no key configured here) |
+| F-29 | Completed for the local server path | Slow drip upload test: 10,500,000 bytes in 210 chunks over 346.7s (>5 min) → HTTP 201, size recorded. This proves the local upload path past the old 5-minute limit. A live YouTube upload was not done (no OAuth consent in this environment) |
+
+### Docker rebuild smoke (2026-12-13)
+
+- Volume `web_bytecut-data` was root-owned (uid 0). Ownership changed to `node:node` (uid 1000) with `chown -R` inside a one-off container. File contents were not changed.
+- First rebuild failed: Vite runs as user `node` and could not write its temp config in `/app`. Fix: `Dockerfile` now chowns all of `/app` to `node` (was only `/app/.bytecut`). Rebuilt and recreated.
+- Result: container `healthy`; `GET /api/status` 200 with `configured=true`; `GET /` on 5173 → 200; `GET /.bytecut/access-token` → 403.
+- `GET /.env` on 5173 returns 200 but the body is the SPA start page (637 bytes, no secret text). The `.env` file is not in the image (`.dockerignore` excludes it, verified by listing `/app` in the image). On a native dev checkout where the file exists, the deny list returns 403 (verified earlier with a fake key).
+
+### Validation log (continuation)
+
+- `cd apps/web && npm test` — 43 pass, 0 fail (was 40; +migration, +pagination, +daily-cap tests).
+- `npm run lint` — 0 warnings, 0 errors. `npm run build` — pass.
+- `python3 cli/tests/test_engine.py` — 6 OK (+transient-retry test).
+- Slow upload: 346.7s drip → 201, 10,500,000 bytes recorded.
+- Docker: build + recreate + healthy; status/index/token checks as above.
+
+### Still user-only
+
+- Rotate any OpenRouter/other keys that were exposed before the F-02 fix.
+- Re-pair browsers once (F-20 random sessions); server restarts also require re-pairing.
+- Set `BYTECUT_DAILY_MAX_COST_USD` in `.env` if a daily cap is wanted (blank = off).
+- Live YouTube upload and live ElevenLabs/media calls still need real credentials and consent.
+

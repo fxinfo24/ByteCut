@@ -30,9 +30,33 @@ export function estimateReadability(text) {
   }
 }
 
-export function detectUnsupportedClaims(text, sources = []) {
-  const sentences = text
-    .split(/(?<=[.!?])\s+/)
+export function stripProse(text) {
+  // F-01/F-05: audit spoken prose only. Drop Markdown headings (inc. timestamp
+  // headings), YAML front matter, list/metadata lines and timestamps.
+  let value = String(text || '')
+  if (value.startsWith('---')) {
+    const end = value.indexOf('\n---', 3)
+    if (end !== -1) value = value.slice(end + 4)
+  }
+  return value
+    .split(/\r?\n/)
+    .filter((line) => {
+      const trimmed = line.trim()
+      if (!trimmed) return false
+      if (/^#{1,6}\s/.test(trimmed)) return false
+      if (/^\*\*[^*]+:\*\*/.test(trimmed)) return false
+      if (/^\*\s+\*\*[^*]+:\*\*/.test(trimmed)) return false
+      if (/estimated length/i.test(trimmed)) return false
+      return true
+    })
+    .map((line) => line.replace(/^\s*[-*>]\s+/, '').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\[\d{1,2}:\d{2}(?::\d{2})?\]/g, ' '))
+    .join(' ')
+}
+
+export function detectUnsupportedClaims(text, sources = [], { proseOnly = false } = {}) {
+  const prose = proseOnly ? stripProse(text) : text
+  const sentences = prose
+    .split(/(?<=[.!?।])\s+/)
     .map((sentence) => sentence.trim())
     .filter(Boolean)
 
@@ -61,41 +85,18 @@ export function detectUnsupportedClaims(text, sources = []) {
 }
 
 function normalizeClaim(value) {
-  return value.toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  // F-06: Unicode-aware (keeps Bengali etc.): NFKC, lowercase, keep letters/numbers marks.
+  return String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ').trim()
 }
 
-export function validateStage(stage, payload) {
-  const text = typeof payload === 'string'
-    ? payload
-    : JSON.stringify(payload || {})
-  const missing = []
-
-  if (!text.trim()) missing.push('Stage output is empty.')
-  if (stage === 'script' && text.length < 500) missing.push('Script is shorter than 500 characters.')
-  if (stage === 'hooks' && Array.isArray(payload) && payload.length < 3) {
-    missing.push('At least 3 hook concepts are required.')
-  }
-  if (stage === 'storyboard' && Array.isArray(payload) && payload.length < 3) {
-    missing.push('At least 3 storyboard scenes are required.')
-  }
-  if (stage === 'metadata' && typeof payload === 'object') {
-    if (!payload.title) missing.push('Metadata title is missing.')
-    if (!payload.description) missing.push('Metadata description is missing.')
-  }
-
-  return {
-    valid: missing.length === 0,
-    errors: missing,
-  }
-}
-
-export function auditText(text, sources = []) {
-  const unsupportedClaims = detectUnsupportedClaims(text, sources)
-  const wordCount = countWords(text)
+export function auditText(text, sources = [], options = {}) {
+  const prose = options.proseOnly ? stripProse(text) : text
+  const unsupportedClaims = detectUnsupportedClaims(text, sources, options)
+  const wordCount = countWords(prose)
   return {
     wordCount,
-    reading: estimateReadability(text),
-    speaking: estimateSpeakingTime(text),
+    reading: estimateReadability(prose),
+    speaking: estimateSpeakingTime(prose),
     unsupportedClaims,
     status: wordCount === 0
       ? 'insufficient_content'

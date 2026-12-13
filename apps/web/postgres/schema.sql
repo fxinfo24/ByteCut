@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
 CREATE TABLE IF NOT EXISTS model_runs (
   id UUID PRIMARY KEY,
   project_id UUID REFERENCES projects(id) ON DELETE CASCADE,
-  pipeline_run_id UUID,
+  pipeline_run_id UUID REFERENCES pipeline_runs(id) ON DELETE SET NULL,
   stage TEXT NOT NULL,
   model TEXT NOT NULL,
   fallback_model TEXT,

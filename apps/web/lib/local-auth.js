@@ -62,14 +62,42 @@ function cookieValue(cookieHeader, name) {
     .split(';')
     .map((part) => part.trim())
     .find((part) => part.startsWith(prefix))
-  return value ? value.slice(prefix.length) : ''
+  if (!value) return ''
+  const raw = value.slice(prefix.length)
+  try { return decodeURIComponent(raw) } catch { return raw }
 }
+
+// F-20: random per-login session IDs so logout revokes a session and the
+// cookie never equals the master access token.
+const sessions = new Map()
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000
+
+export function createSession() {
+  const now = Date.now()
+  for (const [id, expiry] of sessions) if (expiry <= now) sessions.delete(id)
+  const id = crypto.randomBytes(32).toString('base64url')
+  sessions.set(id, now + SESSION_TTL_MS)
+  return id
+}
+
+export function isValidSession(candidate) {
+  if (typeof candidate !== 'string' || !candidate) return false
+  const expiry = sessions.get(candidate)
+  if (!expiry || expiry <= Date.now()) { sessions.delete(candidate); return false }
+  return true
+}
+
+export function revokeSession(candidate) {
+  if (typeof candidate === 'string') sessions.delete(candidate)
+}
+
+export function clearSessions() { sessions.clear() }
 
 export function readSessionToken(cookieHeader) {
   return cookieValue(cookieHeader, SESSION_COOKIE)
 }
 
-export function createLocalAuth({ token, allowedOrigin }) {
+export function createLocalAuth({ allowedOrigin, token: _token }) {
   return function requireLocalSession(request, response, next) {
     if (!isLoopbackHost(request.get('host'))) {
       response.status(403).json({ error: 'ByteCut accepts local requests only.' })
@@ -88,7 +116,7 @@ export function createLocalAuth({ token, allowedOrigin }) {
     if (request.path === '/status' && request.method === 'GET') return next()
     if (publicSessionRoute) return next()
 
-    if (!tokenMatches(readSessionToken(request.get('cookie')), token)) {
+    if (!isValidSession(readSessionToken(request.get('cookie')))) {
       response.status(401).json({ error: 'ByteCut session is not paired. Enter the local access token.' })
       return
     }

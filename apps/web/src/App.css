@@ -81,7 +81,7 @@
 
 .project-link small {
   margin-top: 3px;
-  color: #777d86;
+  color: #9ea3ac;
   font-size: 10px;
 }
 
@@ -227,7 +227,7 @@
 
 .eyebrow {
   margin: 0 0 4px;
-  color: #888e98;
+  color: #5f646d;
   font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.12em;
@@ -390,7 +390,7 @@
 
 .toggle-row small {
   margin-top: 3px;
-  color: #90959e;
+  color: #5f646d;
   font-weight: 600;
 }
 
@@ -469,7 +469,7 @@
   border-bottom: 2px solid transparent;
   background: transparent;
   padding: 0 13px;
-  color: #858a94;
+  color: #5f646d;
   font-size: 13px;
   cursor: pointer;
 }
@@ -495,7 +495,7 @@
 
 .draft-badge {
   background: #eff0f2;
-  color: #7b8088;
+  color: #5f646d;
 }
 
 .preview-content {
@@ -515,7 +515,7 @@
   place-content: center;
   justify-items: center;
   text-align: center;
-  color: #858a94;
+  color: #5f646d;
   padding: 32px;
 }
 
@@ -573,7 +573,7 @@
 
 .review-help {
   margin: -6px 0 12px;
-  color: #777d86;
+  color: #5f646d;
   font-size: 12px;
   line-height: 1.5;
 }
@@ -718,3 +718,11 @@
     min-height: 520px;
   }
 }
+
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, .file-upload:focus-within { outline: 3px solid #b7791f; outline-offset: 2px; }
+.section-editor { margin-bottom: 12px; }
+.section-editor textarea { width: 100%; }
+@media (max-width: 960px) {
+  .sidebar { display: block; }
+}
+.file-upload input { position: absolute; opacity: 0; width: 1px; height: 1px; }
