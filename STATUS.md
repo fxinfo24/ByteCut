@@ -420,3 +420,8 @@ Baseline before edits (fresh, this session): `npm test` pass, `npm run lint` 0/0
 - CI: `.github/workflows/ci.yml` runs web lint, tests, and build on Node 24, plus the Python CLI compile and tests. The workflow was written and read back locally; it has not run on GitHub yet.
 - Ops docs: `docs/ops.md` covers health check, backup, restore, key rotation, and cost caps. Backup still means: stop the app, then copy the `.bytecut` files together (`.sqlite` + `-wal` + `-shm`).
 - Still user-only or unverified: rotate keys exposed before the F-02 fix; live ElevenLabs, media, and YouTube calls with real credentials; browser drive of the new buttons; screen-reader pass. None of those were done here.
+
+### Browser drive in Brave Browser Nightly, compose password fix (2026-12-13)
+
+- Compose fix: `docker compose up -d --build bytecut` failed when `BYTECUT_POSTGRES_PASSWORD` was missing, because Compose reads the whole file each time. Fix in `apps/web/compose.yml`: the variable now defaults to blank, and the `postgres` service has a startup guard that refuses to run with an empty password. Verified: app-only config and build now work with no password set; Postgres alone still refuses to start without one.
+- Browser drive: Brave Browser Nightly was driven with a temporary automation script (kept outside the repo). Profile flow passed: pair, create, Edit loads the name into the form, Update shows, edited name appears, Delete asks for confirm, row is gone. Timeline flow passed: open a project, Save timeline works, Delete button is present, confirm shows, row is gone. Database check after the runs: 0 timelines and 0 profiles named `Browser test%`, so the test rows were cleaned by the deletes themselves.
