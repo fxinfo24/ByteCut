@@ -39,3 +39,14 @@ Do not copy only the `.sqlite` file while the app is running. The `-wal` file ca
 - `BYTECUT_MAX_COST_USD` limits one generation. Blank fails closed.
 - `BYTECUT_DAILY_MAX_COST_USD` limits spend in any rolling 24 hours. Blank means off.
 - Set a hard limit on the provider key itself as a second guard.
+
+## Data retention
+
+What the app keeps, and what it drops on its own:
+
+- **Project revisions:** only the latest 100 revisions per project are kept. Older ones are deleted when a new revision is saved. See `recordRevision` in `apps/web/server.js`.
+- **Login sessions:** kept in memory only, for 12 hours. A restart clears them. You pair again after a restart.
+- **YouTube login handshakes:** kept in memory for 10 minutes, at most 500 at a time.
+- **Model list cache:** kept in memory for 5 minutes.
+- **Deleted projects:** the delete route removes the project row and its revision rows, and linked rows through cascade rules. Asset files on disk under `.bytecut/assets` are not deleted by that route. Remove them by hand if you need the space.
+- **Backups:** manual only (see Backup above). The app makes no automatic backup and sets no automatic expiry date for backup copies. Delete old backup copies yourself when they are no longer needed.

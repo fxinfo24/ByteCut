@@ -32,11 +32,12 @@ services:
       - postgres-migration
     image: postgres:17
     # Guard: refuse to start Postgres with an empty password (the app service above needs no password).
-    entrypoint: ["sh", "-c", "test -n \"$POSTGRES_PASSWORD\" || { echo 'Set BYTECUT_POSTGRES_PASSWORD before starting PostgreSQL.'; exit 1; }; exec docker-entrypoint.sh postgres"]
+    entrypoint: ["sh", "-c", "test -n \"$$BYTECUT_GUARD_PASSWORD\" || { echo 'Set BYTECUT_POSTGRES_PASSWORD before starting PostgreSQL.'; exit 1; }; exec docker-entrypoint.sh postgres"]
     environment:
       POSTGRES_DB: bytecut
       POSTGRES_USER: bytecut
       POSTGRES_PASSWORD: ${BYTECUT_POSTGRES_PASSWORD:-}
+      BYTECUT_GUARD_PASSWORD: ${BYTECUT_POSTGRES_PASSWORD:-}
     ports:
       - "127.0.0.1:${BYTECUT_POSTGRES_PORT:-55432}:5432"
     volumes:

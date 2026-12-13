@@ -91,15 +91,30 @@ docker compose down
 
 From `ByteCut/apps/web`:
 
+If the Docker app is already using the default ports, stop its service first:
+
+```bash
+docker compose stop bytecut
+```
+
+Then start the native app:
+
 ```bash
 cp -n .env.example .env
 npm ci
 npm run dev
 ```
 
+This stops the container without deleting its data volume. Start the native
+process with `npm run dev`; stop it with Ctrl+C. To return to Docker later, run
+`docker compose start bytecut`.
+
 Open **http://localhost:5173**. The API listens on
 **http://127.0.0.1:8795**. Local SQLite data is written to
 `apps/web/.bytecut/` unless `BYTECUT_DATA_DIR` is changed.
+The native app and Docker app use separate data directories by default:
+projects in the Docker volume are not automatically copied into the native
+directory, and vice versa. Stopping either mode preserves its data.
 
 ## 4. Configure credentials
 

@@ -179,6 +179,16 @@ python3 -m unittest cli/tests/test_engine.py
 
 Implementation status: [STATUS.md](./STATUS.md)
 
+Operations (backup, restore, key rotation, health, retention): [docs/ops.md](./docs/ops.md)
+
+Threat model: [docs/threat-model.md](./docs/threat-model.md)
+
 Repository scope and architecture: [ByteCut Codebase Analysis.md](./ByteCut%20Codebase%20Analysis.md)
 
 > Docker note: the app now runs as the `node` user. If an existing `bytecut-data` volume is owned by root, run `docker compose exec -T bytecut chown -R node:node /app/.bytecut` (or recreate the volume) before first use.
+
+## License
+
+Code in this repository is under the MIT License. See [LICENSE](./LICENSE).
+
+Content under `examples/` is not in Git and is not covered by that license. Its source rights are unverified. Confirm the source before you share or publish it.

@@ -432,3 +432,23 @@ Baseline before edits (fresh, this session): `npm test` pass, `npm run lint` 0/0
 - Fix in `apps/web/src/App.tsx`: only the selected tab is a Tab stop (`tabIndex` 0); other tabs use -1. ArrowRight and ArrowLeft move and wrap. Home goes to the first tab. End goes to the last tab. Focus moves to the new tab.
 - Verified in Brave Browser Nightly with real key presses: Script, then ArrowRight to Storyboard, ArrowRight to Metadata, ArrowLeft back to Storyboard, End to Analytics, Home to Script. Focus stayed on the tab after each key. Outline was solid 3px on each stopped tab. This run shows `outline: none` only right after a script-forced focus, before any real key press; real Tab and arrow keys showed the solid outline.
 - Checks after the fix: web tests 45/45 pass, lint 0 errors, build pass, app container rebuilt and `/api/status` 200.
+
+### Repo gaps closed + verify list run (2026-12-13)
+
+Repo gaps:
+- License: `LICENSE` added (MIT, code only). Content under `examples/` is excluded from Git and is not covered. Its rights are still unverified.
+- CI: `.github/workflows/ci.yml` already existed (Node 24 web lint/test/build, Python CLI tests). It has not run on GitHub yet.
+- Backup/restore: already in `docs/ops.md`. Retention statement added to the same file (latest 100 revisions kept per project; sessions 12h in memory; OAuth states 10min; deleted-project asset files stay on disk; backups manual).
+- Threat model: `docs/threat-model.md` added. It states loopback scope, pairing defense, and known weak spots (not multi-user, plain refresh-token file, no TLS).
+
+Verify list results:
+- UI drive F-03/F-07 in Brave Browser Nightly: 11 of 12 checks passed. Sections survived a topic edit. Section edit plus Save-as-new-revision worked. Reload kept one project with no duplicate. Test project was deleted after. The one miss was the stale banner: it shows only for AI sections by design (`if (aiSections)` in `src/App.tsx`), so a local generate does not trigger it. Sections still survived. Database after cleanup: 12 projects, 0 test projects left.
+- UI drive F-18: earlier same-session checks passed (22 of 22 pairing/tab name checks, arrow-key tabs fixed and retested). Voice reader aloud was not done.
+- Popup blocking and upload success (F-12), live provider calls (OpenRouter/ElevenLabs/media), live YouTube upload: still need user credentials and consent. Fake-shape tests already cover request shapes. No live call was made in this run.
+- Large upload over 5 minutes: local path already proven earlier (346.7s drip upload, STATUS F-29). Live YouTube upload over 5 minutes still needs user OAuth.
+- PostgreSQL migration on real data copy: schema applied (exit 0). Full copy of a read-only copy of the live SQLite set (`.sqlite` + `-wal` + `-shm` together; the `.sqlite` file alone is an empty shell) matched counts in both: projects 12, project_revisions 16, model_runs 1, all other tables 0. Test Postgres container and volume were removed after. App container stayed healthy. This proves schema apply plus a full count-matched copy of current data. It does not prove a hosted runtime switch; the app runtime is still SQLite.
+- Clean image build: `docker compose build --no-cache bytecut` passed. App recreated, `/api/status` 200, page 200 seen.
+- Rights to `examples/` content: confirmed untracked and ignored (`git ls-files examples` empty, `.gitignore` has the path). Rights source is still unverified. Owner must confirm before any publish of that content.
+- Compose guard fix found during this run: the Postgres startup guard read a value Compose filled too early, so Postgres with a password refused to start. Fixed by escaping the value for the container (`$$BYTECUT_GUARD_PASSWORD`) in `apps/web/compose.yml`. Verified: empty password still refuses; app-only build needs no password; Postgres with password started healthy and migrated.
+
+Checks after this work: web tests, build, lint, and Python CLI tests were run again before commit (results in the commit session log). Still needs user: rotate old exposed keys; live provider/OAuth/private upload tests; voice reader aloud test; confirm `examples/` rights; change the MIT holder line if a different holder is wanted.
