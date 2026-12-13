@@ -452,3 +452,14 @@ Verify list results:
 - Compose guard fix found during this run: the Postgres startup guard read a value Compose filled too early, so Postgres with a password refused to start. Fixed by escaping the value for the container (`$$BYTECUT_GUARD_PASSWORD`) in `apps/web/compose.yml`. Verified: empty password still refuses; app-only build needs no password; Postgres with password started healthy and migrated.
 
 Checks after this work: web tests, build, lint, and Python CLI tests were run again before commit (results in the commit session log). Still needs user: rotate old exposed keys; live provider/OAuth/private upload tests; voice reader aloud test; confirm `examples/` rights; change the MIT holder line if a different holder is wanted.
+
+### CI result and examples rights review (2026-12-13)
+
+- CI: GitHub Actions run 49098863748 for commit `2090cd4` completed successfully (workflow "CI" #1, main branch, 21 seconds, shown on the Actions page). This is the first CI run. It covers web lint/test/build on Node 24 and the Python CLI compile plus tests.
+- Examples rights review (files inspected, no content changed):
+  - `git ls-files examples` is empty. `.gitignore` line 11 excludes `/examples/nice-person-personality/`. So no examples content is in Git or on GitHub from this repo.
+  - The folder holds 13 files (228K): hand-made start files (script, storyboard, thumbnail ideas, video ideas/prompts), one large transcript file (`Transcript 1 to 5.md`, 3997 lines, timestamped caption style, starts with a caffeine topic, not the nice-person topic), and an app-generated output set under `generated/`.
+  - No file states a copyright holder, a license, permission, or a source link. The word hits for "permission" are ordinary script words, not rights statements.
+  - Several files name `@EverythingProfessor` as the reference channel model. That names a style model. It does not grant rights to channel material, and no permission record was found in the files.
+  - Verdict: rights stay unverified. Safe position: keep the folder out of Git (already done). Do not publish, share, or upload this content until the owner confirms, per file, that it is original work, public-domain/CC material, or covered by written permission. The transcript file needs special care: timestamped captions usually come from a third-party video. Confirm its source video and rights, or remove that file before any sharing.
+  - App-generated files under `generated/` still contain copied text from the start files (see `project.json` Problem summary), so their rights follow the start files. They are not clean by themselves.
