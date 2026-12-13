@@ -144,6 +144,7 @@ function App() {
   const [authenticated, setAuthenticated] = useState(false)
   const [authChecked, setAuthChecked] = useState(false)
   const [accessToken, setAccessToken] = useState('')
+  const [hostedMode, setHostedMode] = useState(false)
   const [aiEnabled, setAiEnabled] = useState(false)
   const [freeOnly, setFreeOnly] = useState(true)
   const [models, setModels] = useState<Model[]>([])
@@ -272,7 +273,7 @@ function App() {
       .catch(() => setProviderConfigured(false))
     void fetch('/api/session')
       .then((response) => response.json())
-      .then((session) => setAuthenticated(Boolean(session.authenticated)))
+      .then((session) => { setHostedMode(Boolean(session.hosted)); setAuthenticated(Boolean(session.authenticated)) })
       .catch(() => setError('Could not connect to the local ByteCut API.'))
       .finally(() => setAuthChecked(true))
   }, [])
@@ -395,7 +396,7 @@ function App() {
       const response = await fetch('/api/session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: accessToken.trim() }),
+        body: JSON.stringify(hostedMode ? { password: accessToken.trim() } : { token: accessToken.trim() }),
       })
       const payload = await response.json()
       if (!response.ok) throw new Error(payload.error || 'Could not pair this browser.')
@@ -1634,11 +1635,13 @@ Write 2-4 substantive sentences per section. Ground factual statements in the so
         <div className="pairing-backdrop">
           <form className="pairing-card" onSubmit={(event) => void pairLocalSession(event)}>
             <span className="brand-mark">Y</span>
-            <h2>Unlock this ByteCut browser</h2>
+            <h2>{hostedMode ? 'Sign in to ByteCut' : 'Unlock this ByteCut browser'}</h2>
             <p>
-              ByteCut is local-only. Get the token from the app data directory
-              on this computer, then enter it below. Never share it in chat.
+              {hostedMode
+                ? 'ByteCut is online. Enter your password to continue. Never share it in chat.'
+                : 'ByteCut is local-only. Get the token from the app data directory on this computer, then enter it below. Never share it in chat.'}
             </p>
+            {!hostedMode && (
             <details className="pairing-help">
               <summary>How to get the local access token</summary>
               <p>Docker (run from <code>ByteCut/apps/web</code>):</p>
@@ -1647,8 +1650,9 @@ Write 2-4 substantive sentences per section. Ground factual statements in the so
               <pre>node -e &quot;process.stdout.write(require('node:fs').readFileSync('.bytecut/access-token','utf8').trim())&quot;</pre>
               <small>Copy the terminal output into this field. If you set BYTECUT_ACCESS_TOKEN in your .env, use that value instead.</small>
             </details>
+            )}
             <label>
-              Local access token
+              {hostedMode ? 'Password' : 'Local access token'}
               <input
                 type="password"
                 value={accessToken}
@@ -1659,9 +1663,9 @@ Write 2-4 substantive sentences per section. Ground factual statements in the so
             </label>
             {error && <div className="engine-error" role="alert">{error}</div>}
             <button className="generate-button" type="submit" disabled={!accessToken.trim()}>
-              Pair browser
+              {hostedMode ? 'Sign in' : 'Pair browser'}
             </button>
-            <small>The token stays on this computer. Pairing grants this browser a 12-hour session.</small>
+            <small>{hostedMode ? 'Signing in starts a 12-hour session on this browser.' : 'The token stays on this computer. Pairing grants this browser a 12-hour session.'}</small>
           </form>
         </div>
       )}

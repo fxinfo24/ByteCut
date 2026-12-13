@@ -9,9 +9,14 @@ import { fileURLToPath } from 'node:url'
 
 dotenv.config({ path: fileURLToPath(new URL('.env', import.meta.url)) })
 
+const hostedMode = process.env.BYTECUT_HOSTED === 'true'
+const hostedPassword = process.env.BYTECUT_LOGIN_PASSWORD || ''
+if (hostedMode && hostedPassword.length < 12) {
+  throw new Error('BYTECUT_LOGIN_PASSWORD must contain at least 12 characters in hosted mode.')
+}
 const port = process.env.PORT === '0' ? 0 : Number(process.env.PORT || 8795)
 const host = process.env.HOST || '127.0.0.1'
-if (!['127.0.0.1', 'localhost', '::1'].includes(host) &&
+if (!hostedMode && !['127.0.0.1', 'localhost', '::1'].includes(host) &&
   process.env.BYTECUT_CONTAINER_BIND !== 'true') {
   throw new Error('ByteCut must bind to loopback outside its loopback-published Docker container.')
 }
@@ -46,16 +51,19 @@ const dataDirectory = process.env.BYTECUT_DATA_DIR
   ? path.resolve(process.env.BYTECUT_DATA_DIR)
   : path.resolve(process.cwd(), '.bytecut')
 const localAccessToken = loadOrCreateAccessToken(dataDirectory, process.env.BYTECUT_ACCESS_TOKEN)
-const secureSessionCookie = process.env.BYTECUT_SECURE_COOKIE === 'true'
+const allowedOrigins = hostedMode
+  ? [...new Set([webOrigin, process.env.RENDER_EXTERNAL_URL].filter(Boolean))].filter((origin) => /^https?:\/\//.test(origin))
+  : webOrigin
+const secureSessionCookie = hostedMode || process.env.BYTECUT_SECURE_COOKIE === 'true'
 const maxYouTubeVideoBytes = Number(
   process.env.BYTECUT_YOUTUBE_MAX_UPLOAD_BYTES || DEFAULT_MAX_VIDEO_UPLOAD_BYTES
 )
 if (!Number.isSafeInteger(maxYouTubeVideoBytes) || maxYouTubeVideoBytes <= 0) {
   throw new Error('BYTECUT_YOUTUBE_MAX_UPLOAD_BYTES must be a positive safe integer.')
 }
-app.use(cors({ origin: webOrigin, credentials: true }))
+app.use(cors({ origin: allowedOrigins, credentials: true }))
 app.use(express.json({ limit: '2mb' }))
-app.use('/api', createLocalAuth({ token: localAccessToken, allowedOrigin: webOrigin }))
+app.use('/api', createLocalAuth({ token: localAccessToken, allowedOrigin: allowedOrigins, hosted: hostedMode }))
 
 const openRouterKey = process.env.OPENROUTER_API_KEY
 const openRouterBase = process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1'
@@ -316,16 +324,19 @@ const assetsDirectory = () => {
 }
 
 app.get('/api/session', (request, response) => {
-  response.json({ authenticated: isValidSession(readSessionToken(request.get('cookie'))) })
+  response.json({ authenticated: isValidSession(readSessionToken(request.get('cookie'))), hosted: hostedMode })
 })
 
 app.post('/api/session', (request, response) => {
-  if (!isSessionTokenValid(request.body?.token, localAccessToken)) {
-    response.status(401).json({ error: 'Access token is incorrect.' })
+  const passwordOk = hostedMode
+    ? isSessionTokenValid(request.body?.password, hostedPassword)
+    : isSessionTokenValid(request.body?.token, localAccessToken)
+  if (!passwordOk) {
+    response.status(401).json({ error: hostedMode ? 'Password is incorrect.' : 'Access token is incorrect.' })
     return
   }
   setSessionCookie(response, createSession(), secureSessionCookie)
-  response.json({ authenticated: true })
+  response.json({ authenticated: true, hosted: hostedMode })
 })
 
 app.delete('/api/session', (request, response) => {
@@ -343,6 +354,7 @@ app.get('/api/status', (_request, response) => {
   )
   response.json({
     provider: 'openrouter',
+    hosted: hostedMode,
     configured: Boolean(openRouterKey),
     baseUrl: openRouterBase,
     integrations,
@@ -1636,6 +1648,15 @@ app.post('/api/generate', async (request, response) => {
 app.use((error, _request, response, _next) => {
   errorResponse(error, response)
 })
+
+if (hostedMode) {
+  const distDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dist')
+  app.use(express.static(distDirectory))
+  app.use((request, response, next) => {
+    if (request.method !== 'GET' || request.path.startsWith('/api/')) return next()
+    response.sendFile(path.join(distDirectory, 'index.html'), (error) => { if (error) next(error) })
+  })
+}
 
 const server = app.listen(port, host, () => {
   console.log(`ByteCut proxy listening on http://${host}:${server.address().port}`)

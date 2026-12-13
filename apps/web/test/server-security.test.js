@@ -51,7 +51,7 @@ async function startServer(t, additionalEnv = {}) {
   if (!port) throw new Error(`ByteCut server did not start: ${output}`)
 
   const baseUrl = `http://127.0.0.1:${port}`
-  const headers = { Origin: 'http://localhost:5173' }
+  const headers = { Origin: additionalEnv.BYTECUT_WEB_ORIGIN || 'http://localhost:5173' }
   const unauthenticated = await fetch(`${baseUrl}/api/projects`, { headers })
   assert.equal(unauthenticated.status, 401)
 
@@ -62,10 +62,13 @@ async function startServer(t, additionalEnv = {}) {
   })
   assert.equal(badPairing.status, 401)
 
+  const hostedTest = additionalEnv.BYTECUT_HOSTED === 'true'
   const pairing = await fetch(`${baseUrl}/api/session`, {
     method: 'POST',
     headers: { ...headers, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token: 'test-access-token-that-is-at-least-32-chars' }),
+    body: JSON.stringify(hostedTest
+      ? { password: additionalEnv.BYTECUT_LOGIN_PASSWORD }
+      : { token: 'test-access-token-that-is-at-least-32-chars' }),
   })
   assert.equal(pairing.status, 200)
   const cookie = pairing.headers.get('set-cookie').split(';', 1)[0]
@@ -485,4 +488,32 @@ test('fake providers receive correct ElevenLabs, media, and YouTube request shap
   assert.equal(seen.uploadPut.method, 'PUT')
   assert.equal(seen.uploadPut.auth, 'Bearer fake-access-token')
   assert.equal(seen.uploadPut.bodyText, 'small fake video')
+})
+
+test('hosted mode serves the built page and accepts password sign-in', async (t) => {
+  const api = await startServer(t, {
+    BYTECUT_HOSTED: 'true',
+    BYTECUT_LOGIN_PASSWORD: 'hosted-test-password-12ch',
+    BYTECUT_WEB_ORIGIN: 'http://127.0.0.1:5173',
+  })
+  const home = await fetch(`${api.baseUrl}/`)
+  assert.equal(home.status, 200)
+  const panel = await fetch(`${api.baseUrl}/some/route`, { headers: { Accept: 'text/html' } })
+  assert.equal(panel.status, 200)
+  const bad = await fetch(`${api.baseUrl}/api/session`, {
+    method: 'POST',
+    headers: { Origin: 'http://127.0.0.1:5173', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: 'wrong-password' }),
+  })
+  assert.equal(bad.status, 401)
+  const good = await fetch(`${api.baseUrl}/api/session`, {
+    method: 'POST',
+    headers: { Origin: 'http://127.0.0.1:5173', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: 'hosted-test-password-12ch' }),
+  })
+  assert.equal(good.status, 200)
+  const projects = await fetch(`${api.baseUrl}/api/projects`, {
+    headers: { Origin: 'http://127.0.0.1:5173', Cookie: good.headers.get('set-cookie').split(';', 1)[0] },
+  })
+  assert.equal(projects.status, 200)
 })

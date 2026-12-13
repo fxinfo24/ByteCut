@@ -97,16 +97,17 @@ export function readSessionToken(cookieHeader) {
   return cookieValue(cookieHeader, SESSION_COOKIE)
 }
 
-export function createLocalAuth({ allowedOrigin, token: _token }) {
+export function createLocalAuth({ allowedOrigin, token: _token, hosted = false }) {
   return function requireLocalSession(request, response, next) {
-    if (!isLoopbackHost(request.get('host'))) {
+    if (!hosted && !isLoopbackHost(request.get('host'))) {
       response.status(403).json({ error: 'ByteCut accepts local requests only.' })
       return
     }
 
     const origin = request.get('origin')
     const oauthCallback = request.path === '/youtube/callback' && request.method === 'GET'
-    if (origin && origin !== allowedOrigin && !oauthCallback) {
+    const allowedOrigins = Array.isArray(allowedOrigin) ? allowedOrigin : [allowedOrigin]
+    if (origin && !allowedOrigins.includes(origin) && !oauthCallback) {
       response.status(403).json({ error: 'Request origin is not allowed.' })
       return
     }
@@ -117,7 +118,7 @@ export function createLocalAuth({ allowedOrigin, token: _token }) {
     if (publicSessionRoute) return next()
 
     if (!isValidSession(readSessionToken(request.get('cookie')))) {
-      response.status(401).json({ error: 'ByteCut session is not paired. Enter the local access token.' })
+      response.status(401).json({ error: hosted ? 'Sign in is required.' : 'ByteCut session is not paired. Enter the local access token.' })
       return
     }
     next()
