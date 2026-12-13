@@ -491,6 +491,14 @@ test('fake providers receive correct ElevenLabs, media, and YouTube request shap
 })
 
 test('hosted mode serves the built page and accepts password sign-in', async (t) => {
+  const distDirectory = path.join(appDirectory, 'dist')
+  const distIndex = path.join(distDirectory, 'index.html')
+  const createdFixture = !fs.existsSync(distIndex)
+  if (createdFixture) {
+    fs.mkdirSync(distDirectory, { recursive: true })
+    fs.writeFileSync(distIndex, '<!doctype html><html><head><title>ByteCut</title></head><body>ByteCut</body></html>')
+    t.after(() => { if (fs.existsSync(distIndex)) fs.rmSync(distIndex, { force: true }) })
+  }
   const api = await startServer(t, {
     BYTECUT_HOSTED: 'true',
     BYTECUT_LOGIN_PASSWORD: 'hosted-test-password-12ch',
