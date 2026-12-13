@@ -59,6 +59,11 @@ app.use('/api', createLocalAuth({ token: localAccessToken, allowedOrigin: webOri
 
 const openRouterKey = process.env.OPENROUTER_API_KEY
 const openRouterBase = process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1'
+// Optional base-URL overrides let tests point providers at a local fake server.
+// Production defaults stay on the real provider hosts.
+const elevenLabsBase = (process.env.ELEVENLABS_BASE_URL || 'https://api.elevenlabs.io/v1').replace(/\/+$/, '')
+const googleOAuthBase = (process.env.GOOGLE_OAUTH_BASE_URL || 'https://oauth2.googleapis.com').replace(/\/+$/, '')
+const youTubeUploadBase = (process.env.YOUTUBE_UPLOAD_BASE_URL || 'https://www.googleapis.com').replace(/\/+$/, '')
 
 const now = () => new Date().toISOString()
 const uuid = () => crypto.randomUUID()
@@ -818,6 +823,21 @@ app.put('/api/channel-profiles/:id', (request, response) => {
   }
 })
 
+app.delete('/api/channel-profiles/:id', (request, response) => {
+  try {
+    const profile = db.prepare('SELECT * FROM channel_profiles WHERE id = ?').get(request.params.id)
+    if (!profile) throw Object.assign(new Error('Channel profile not found.'), { status: 404 })
+    inTransaction(() => {
+      // projects.channel_profile_id has no ON DELETE action; clear it first.
+      db.prepare('UPDATE projects SET channel_profile_id = NULL WHERE channel_profile_id = ?').run(request.params.id)
+      db.prepare('DELETE FROM channel_profiles WHERE id = ?').run(request.params.id)
+    })
+    response.status(204).end()
+  } catch (error) {
+    errorResponse(error, response)
+  }
+})
+
 app.post('/api/projects/:id/timelines', (request, response) => {
   try {
     requireProject(request.params.id)
@@ -872,6 +892,17 @@ app.put('/api/timelines/:id', (request, response) => {
       db.prepare('SELECT * FROM timelines WHERE id = ?').get(request.params.id),
       ['timeline_json']
     ))
+  } catch (error) {
+    errorResponse(error, response)
+  }
+})
+
+app.delete('/api/timelines/:id', (request, response) => {
+  try {
+    const timeline = db.prepare('SELECT * FROM timelines WHERE id = ?').get(request.params.id)
+    if (!timeline) throw Object.assign(new Error('Timeline not found.'), { status: 404 })
+    db.prepare('DELETE FROM timelines WHERE id = ?').run(request.params.id)
+    response.status(204).end()
   } catch (error) {
     errorResponse(error, response)
   }
@@ -1123,7 +1154,7 @@ app.post('/api/tts/elevenlabs', async (request, response) => {
     enforceDailyCap()
 
     const upstream = await timedFetch(
-      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`,
+      `${elevenLabsBase}/text-to-speech/${encodeURIComponent(voiceId)}`,
       {
         method: 'POST',
         headers: {
@@ -1334,7 +1365,7 @@ app.get('/api/youtube/callback', async (request, response) => {
     if (!clientId || !clientSecret || !redirectUri) {
       throw Object.assign(new Error('YouTube OAuth server credentials are incomplete.'), { status: 503 })
     }
-    const upstream = await timedFetch('https://oauth2.googleapis.com/token', {
+    const upstream = await timedFetch(`${googleOAuthBase}/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -1369,7 +1400,7 @@ async function getYouTubeAccessToken() {
   if (!process.env.YOUTUBE_CLIENT_ID || !process.env.YOUTUBE_CLIENT_SECRET) {
     throw Object.assign(new Error('YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET are required.'), { status: 503 })
   }
-  const upstream = await timedFetch('https://oauth2.googleapis.com/token', {
+  const upstream = await timedFetch(`${googleOAuthBase}/token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
@@ -1412,7 +1443,7 @@ app.post('/api/youtube/upload', async (request, response) => {
     const accessToken = await getYouTubeAccessToken()
 
     const initiate = await timedFetch(
-      'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status',
+      `${youTubeUploadBase}/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status`,
       {
         method: 'POST',
         headers: {
@@ -1434,7 +1465,13 @@ app.post('/api/youtube/upload', async (request, response) => {
     const uploadUrl = initiate.headers.get('location')
     if (!uploadUrl) throw Object.assign(new Error('YouTube did not return a resumable upload URL.'), { status: 502 })
     const parsedUploadUrl = new URL(uploadUrl)
-    if (parsedUploadUrl.protocol !== 'https:' || parsedUploadUrl.hostname !== 'www.googleapis.com') {
+    // Accept the real Google host, or the exact origin of an operator-configured
+    // override (used only by tests with a local fake server).
+    let overrideOrigin = null
+    try { overrideOrigin = new URL(youTubeUploadBase).origin } catch { overrideOrigin = null }
+    const isGoogleUpload = parsedUploadUrl.protocol === 'https:' && parsedUploadUrl.hostname === 'www.googleapis.com'
+    const isOverrideUpload = overrideOrigin !== null && parsedUploadUrl.origin === overrideOrigin
+    if (!isGoogleUpload && !isOverrideUpload) {
       throw Object.assign(new Error('YouTube returned an unexpected upload destination.'), { status: 502 })
     }
 

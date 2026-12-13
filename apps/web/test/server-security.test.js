@@ -322,3 +322,167 @@ test('F-10 daily cost cap blocks generate when exhausted', async (t) => {
   assert.equal(response.status, 429)
   assert.match(payload.error, /Daily cost cap/)
 })
+
+function listenOnLoopback(requestHandler) {
+  return new Promise((resolve) => {
+    const server = http.createServer(requestHandler)
+    server.listen(0, '127.0.0.1', () => {
+      resolve({ server, baseUrl: `http://127.0.0.1:${server.address().port}` })
+    })
+  })
+}
+
+test('profile and timeline delete endpoints remove rows and clear profile links', async (t) => {
+  const api = await startServer(t)
+  const { payload: profile } = await api.json('/api/channel-profiles', {
+    name: 'Removable profile',
+    brandVoice: { tone: 'plain' },
+  })
+  assert.equal(profile.name, 'Removable profile')
+
+  const { payload: project } = await api.json('/api/projects', {
+    title: 'Profile project',
+    niche: 'Education',
+    notes: '',
+    stage: 'autosave',
+    channelProfileId: profile.id,
+    content: { title: 'Profile project' },
+  })
+  assert.equal(project.channel_profile_id, profile.id)
+
+  const { response: timelineResponse, payload: timeline } = await api.json(
+    `/api/projects/${project.id}/timelines`,
+    { name: 'Removable timeline', tracks: [{ name: 'Voiceover' }], durationSeconds: 390 },
+  )
+  assert.equal(timelineResponse.status, 201)
+
+  const rawDelete = async (route) => fetch(`${api.baseUrl}${route}`, { method: 'DELETE', headers: api.headers })
+  assert.equal((await rawDelete(`/api/timelines/${timeline.id}`)).status, 204)
+  assert.equal((await rawDelete(`/api/timelines/${timeline.id}`)).status, 404)
+  assert.equal((await rawDelete(`/api/channel-profiles/${profile.id}`)).status, 204)
+  assert.equal((await rawDelete(`/api/channel-profiles/${profile.id}`)).status, 404)
+
+  const { payload: afterDelete } = await api.json(`/api/projects/${project.id}`, undefined, 'GET')
+  assert.equal(afterDelete.channel_profile_id, null)
+  assert.equal(afterDelete.timelines.length, 0)
+
+  const { payload: profilesAfter } = await api.json('/api/channel-profiles', undefined, 'GET')
+  assert.equal(profilesAfter.profiles.length, 0)
+})
+
+test('fake providers receive correct ElevenLabs, media, and YouTube request shapes', async (t) => {
+  const seen = { elevenlabs: null, media: null, oauth: null, uploadInitiate: null, uploadPut: null }
+  const record = (body) => { let text = ''; body.on('data', (c) => { text += c }); return new Promise((r) => body.on('end', () => r(text))) }
+
+  const eleven = await listenOnLoopback(async (req, res) => {
+    const body = await record(req)
+    seen.elevenlabs = { method: req.method, url: req.url, key: req.headers['xi-api-key'], accept: req.headers.accept, body: JSON.parse(body || '{}') }
+    res.writeHead(200, { 'Content-Type': 'audio/mpeg' })
+    res.end(Buffer.from('fake-mp3-bytes'))
+  })
+  t.after(() => eleven.server.close())
+  const media = await listenOnLoopback(async (req, res) => {
+    const body = await record(req)
+    seen.media = { method: req.method, url: req.url, auth: req.headers.authorization, body: JSON.parse(body || '{}') }
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ imageUrl: 'https://example.invalid/fake.png' }))
+  })
+  t.after(() => media.server.close())
+  const yt = await listenOnLoopback(async (req, res) => {
+    const bodyText = await record(req)
+    if (req.url === '/token') {
+      seen.oauth = { method: req.method, contentType: req.headers['content-type'], params: Object.fromEntries(new URLSearchParams(bodyText)) }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ access_token: 'fake-access-token', expires_in: 3600 }))
+      return
+    }
+    if (req.url.startsWith('/upload/youtube/v3/videos')) {
+      seen.uploadInitiate = { method: req.method, url: req.url, auth: req.headers.authorization, body: JSON.parse(bodyText || '{}') }
+      res.writeHead(200, { Location: `${yt.baseUrl}/upload/session/fake-1` })
+      res.end()
+      return
+    }
+    if (req.url === '/upload/session/fake-1') {
+      seen.uploadPut = { method: req.method, auth: req.headers.authorization, length: req.headers['content-length'], bodyText }
+      res.writeHead(201, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ id: 'fake-video-id' }))
+      return
+    }
+    res.writeHead(404).end()
+  })
+  t.after(() => yt.server.close())
+
+  const api = await startServer(t, {
+    ELEVENLABS_API_KEY: 'fake-eleven-key',
+    ELEVENLABS_BASE_URL: `${eleven.baseUrl}/v1`,
+    IMAGE_PROVIDER_API_URL: `${media.baseUrl}/gen`,
+    IMAGE_PROVIDER_API_KEY: 'fake-media-key',
+    YOUTUBE_CLIENT_ID: 'fake-client-id',
+    YOUTUBE_CLIENT_SECRET: 'fake-client-secret',
+    YOUTUBE_REFRESH_TOKEN: 'fake-refresh-token',
+    GOOGLE_OAUTH_BASE_URL: yt.baseUrl,
+    YOUTUBE_UPLOAD_BASE_URL: yt.baseUrl,
+  })
+
+  const tts = await api.json('/api/tts/elevenlabs', { voiceId: 'voice-1', text: 'Hello world', modelId: 'eleven_turbo_v2_5' })
+  assert.equal(tts.response.status, 201)
+  assert.equal(seen.elevenlabs.method, 'POST')
+  assert.equal(seen.elevenlabs.url, '/v1/text-to-speech/voice-1')
+  assert.equal(seen.elevenlabs.key, 'fake-eleven-key')
+  assert.equal(seen.elevenlabs.accept, 'audio/mpeg')
+  assert.equal(seen.elevenlabs.body.text, 'Hello world')
+  assert.equal(seen.elevenlabs.body.model_id, 'eleven_turbo_v2_5')
+
+  const mediaResult = await api.json('/api/media/generate', { kind: 'image', prompt: 'A calm lake at dawn' })
+  assert.equal(mediaResult.response.status, 201)
+  assert.equal(seen.media.method, 'POST')
+  assert.equal(seen.media.url, '/gen')
+  assert.equal(seen.media.auth, 'Bearer fake-media-key')
+  assert.equal(seen.media.body.kind, 'image')
+  assert.equal(seen.media.body.prompt, 'A calm lake at dawn')
+
+  const { payload: project } = await api.json('/api/projects', {
+    title: 'Fake upload project',
+    content: { title: 'Fake upload project', sections: [{ title: 'Hook', body: 'A useful opening with a clear explanation and a practical next step for today.' }] },
+  })
+  const revisionId = project.revisions[0].id
+  const assetResponse = await fetch(`${api.baseUrl}/api/projects/${project.id}/assets/videos?revisionId=${revisionId}`, {
+    method: 'POST',
+    headers: { ...api.headers, 'Content-Type': 'video/mp4' },
+    body: Buffer.from('small fake video'),
+  })
+  const asset = await assetResponse.json()
+  assert.equal(assetResponse.status, 201)
+
+  const audit = await api.json(`/api/projects/${project.id}/quality`, {
+    stage: 'script',
+    revisionId,
+    text: 'A project has a useful opening, a clear explanation, and a practical next step.',
+  })
+  assert.equal(audit.response.status, 201)
+  const approval = await api.json(`/api/projects/${project.id}/approvals`, { stage: 'quality_audit', status: 'approved' })
+  assert.equal(approval.response.status, 201)
+
+  const upload = await api.json('/api/youtube/upload', {
+    projectId: project.id,
+    revisionId,
+    assetId: asset.id,
+    title: 'Fake title',
+    privacyStatus: 'private',
+  })
+  assert.equal(upload.response.status, 201)
+  assert.equal(upload.payload.videoId, 'fake-video-id')
+  assert.equal(seen.oauth.method, 'POST')
+  assert.equal(seen.oauth.contentType, 'application/x-www-form-urlencoded')
+  assert.equal(seen.oauth.params.grant_type, 'refresh_token')
+  assert.equal(seen.oauth.params.refresh_token, 'fake-refresh-token')
+  assert.equal(seen.oauth.params.client_id, 'fake-client-id')
+  assert.equal(seen.uploadInitiate.method, 'POST')
+  assert.match(seen.uploadInitiate.url, /uploadType=resumable/)
+  assert.equal(seen.uploadInitiate.auth, 'Bearer fake-access-token')
+  assert.equal(seen.uploadInitiate.body.snippet.title, 'Fake title')
+  assert.equal(seen.uploadInitiate.body.status.privacyStatus, 'private')
+  assert.equal(seen.uploadPut.method, 'PUT')
+  assert.equal(seen.uploadPut.auth, 'Bearer fake-access-token')
+  assert.equal(seen.uploadPut.bodyText, 'small fake video')
+})

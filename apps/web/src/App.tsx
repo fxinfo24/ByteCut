@@ -169,6 +169,7 @@ function App() {
   const [profileVoice, setProfileVoice] = useState('{}')
   const [profileCharacters, setProfileCharacters] = useState('[]')
   const [profileStyle, setProfileStyle] = useState('{}')
+  const [editingProfileId, setEditingProfileId] = useState('')
   const [timelineName, setTimelineName] = useState('Main timeline')
   const [timelineText, setTimelineText] = useState('[]')
   const [integrationStatus, setIntegrationStatus] = useState<IntegrationStatus>({})
@@ -629,11 +630,12 @@ function App() {
     await refreshProjectDetails()
   }
 
-  async function createProfile() {
+  async function saveProfile() {
     if (!profileName.trim()) return
     try {
-      const response = await fetch('/api/channel-profiles', {
-        method: 'POST',
+      const editing = Boolean(editingProfileId)
+      const response = await fetch(editing ? `/api/channel-profiles/${editingProfileId}` : '/api/channel-profiles', {
+        method: editing ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: profileName,
@@ -643,11 +645,56 @@ function App() {
         }),
       })
       const payload = await response.json()
-      if (!response.ok) throw new Error(payload.error || 'Could not create profile.')
+      if (!response.ok) throw new Error(payload.error || 'Could not save profile.')
+      setEditingProfileId('')
       setProfileName('')
+      setProfileVoice('{}')
+      setProfileCharacters('[]')
+      setProfileStyle('{}')
       await refreshProfiles()
     } catch (profileError) {
       setError(profileError instanceof Error ? profileError.message : 'Invalid profile JSON.')
+    }
+  }
+
+  function loadProfileForEdit(profile: { id: string; name: string; brand_voice_json: object; characters_json: unknown[]; style_json: object }) {
+    setEditingProfileId(profile.id)
+    setProfileName(profile.name)
+    setProfileVoice(JSON.stringify(profile.brand_voice_json || {}, null, 2))
+    setProfileCharacters(JSON.stringify(profile.characters_json || [], null, 2))
+    setProfileStyle(JSON.stringify(profile.style_json || {}, null, 2))
+  }
+
+  async function deleteProfile(profileId: string, profileNameValue: string) {
+    if (!window.confirm(`Delete profile "${profileNameValue}"? This cannot be undone.`)) return
+    try {
+      const response = await fetch(`/api/channel-profiles/${profileId}`, { method: 'DELETE' })
+      if (!response.ok) throw new Error('Could not delete profile.')
+      if (editingProfileId === profileId) {
+        setEditingProfileId('')
+        setProfileName('')
+      }
+      if (channelProfileId === profileId) setChannelProfileId('')
+      await refreshProfiles()
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : 'Could not delete profile.')
+    }
+  }
+
+  async function deleteTimeline(timelineId: string, timelineNameValue: string) {
+    if (!window.confirm(`Delete timeline "${timelineNameValue}"? This cannot be undone.`)) return
+    try {
+      const response = await fetch(`/api/timelines/${timelineId}`, { method: 'DELETE' })
+      if (!response.ok) throw new Error('Could not delete timeline.')
+      if (selectedTimelineId === timelineId) {
+        setSelectedTimelineId('')
+        setTimelineName('Main timeline')
+        setTimelineText('[]')
+        setTimelineDuration('390')
+      }
+      await refreshProjectDetails()
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : 'Could not delete timeline.')
     }
   }
 
@@ -1368,9 +1415,10 @@ Write 2-4 substantive sentences per section. Ground factual statements in the so
                   <textarea value={profileVoice} onChange={(event) => setProfileVoice(event.target.value)} placeholder='Brand voice JSON' rows={4} />
                   <textarea value={profileCharacters} onChange={(event) => setProfileCharacters(event.target.value)} placeholder='Characters JSON' rows={4} />
                   <textarea value={profileStyle} onChange={(event) => setProfileStyle(event.target.value)} placeholder='Style JSON' rows={4} />
-                  <button className="small-button" onClick={() => void createProfile()}>
-                    Create profile
+                  <button className="small-button" onClick={() => void saveProfile()}>
+                    {editingProfileId ? 'Update profile' : 'Create profile'}
                   </button>
+                  {editingProfileId && <button className="small-button" onClick={() => { setEditingProfileId(''); setProfileName(''); setProfileVoice('{}'); setProfileCharacters('[]'); setProfileStyle('{}') }}>Cancel edit</button>}
                 </div>
                 <label>Assign profile to current project
                   <select aria-label="Assign channel profile" value={channelProfileId} onChange={(e) => void assignProfile(e.target.value)}>
@@ -1382,6 +1430,8 @@ Write 2-4 substantive sentences per section. Ground factual statements in the so
                   <div className="profile-row" key={profile.id}>
                     <strong>{profile.name}</strong>
                     <code>{JSON.stringify(profile.brand_voice_json)}</code>
+                    <button type="button" className="small-button" onClick={() => loadProfileForEdit(profile)}>Edit</button>
+                    <button type="button" className="small-button" onClick={() => void deleteProfile(profile.id, profile.name)}>Delete</button>
                   </div>
                 ))}
               </div>
@@ -1414,10 +1464,13 @@ Write 2-4 substantive sentences per section. Ground factual statements in the so
                 <button className="small-button" onClick={() => void downloadCaptions()} disabled={!projectId}>Download captions</button>
                 <button className="small-button" onClick={() => void deleteCurrentProject()} disabled={!projectId}>Delete current project</button>
                 {(projectDetails?.timelines || []).map((timeline) => (
-                  <button type="button" className="profile-row" key={timeline.id} onClick={() => loadTimelineForEdit(timeline)}>
-                    <strong>{timeline.name}</strong>
-                    <code>{timeline.timeline_json.tracks.length} tracks · {timeline.timeline_json.durationSeconds}s{selectedTimelineId === timeline.id ? ' (editing)' : ' (click to edit)'}</code>
-                  </button>
+                  <div className="profile-row" key={timeline.id}>
+                    <button type="button" className="profile-row" onClick={() => loadTimelineForEdit(timeline)}>
+                      <strong>{timeline.name}</strong>
+                      <code>{timeline.timeline_json.tracks.length} tracks · {timeline.timeline_json.durationSeconds}s{selectedTimelineId === timeline.id ? ' (editing)' : ' (click to edit)'}</code>
+                    </button>
+                    <button type="button" className="small-button" onClick={() => void deleteTimeline(timeline.id, timeline.name)}>Delete</button>
+                  </div>
                 ))}
               </div>
             ) : activeTab === 'Integrations' ? (

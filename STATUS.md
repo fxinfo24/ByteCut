@@ -411,3 +411,12 @@ Baseline before edits (fresh, this session): `npm test` pass, `npm run lint` 0/0
 - Set `BYTECUT_DAILY_MAX_COST_USD` in `.env` if a daily cap is wanted (blank = off).
 - Live YouTube upload and live ElevenLabs/media calls still need real credentials and consent.
 
+
+### Continuation — profile/timeline delete, fake providers, Postgres slice, CI, ops (2026-12-13)
+
+- Profile delete: `DELETE /api/channel-profiles/:id` clears `projects.channel_profile_id` first, returns 204; missing id returns 404. Timeline delete: `DELETE /api/timelines/:id` returns 204; missing id returns 404. UI: profile edit loads a profile into the form and saves with `PUT /api/channel-profiles/:id`; profile rows have Edit and Delete buttons (confirm dialog); timeline rows have a Delete button (confirm dialog). Files: `apps/web/server.js`, `apps/web/src/App.tsx`.
+- Fake-provider tests: `ELEVENLABS_BASE_URL`, `GOOGLE_OAUTH_BASE_URL`, and `YOUTUBE_UPLOAD_BASE_URL` overrides were added with real provider defaults. The YouTube upload URL check now accepts only the real Google host or the exact configured override origin. New tests run local fake servers and check the ElevenLabs request path/header/body, the media request auth/body, and the YouTube refresh-token form, resumable initiation, and byte PUT. No live provider call was made.
+- Postgres check: the `postgres-migration` compose profile was started on loopback. `node postgres/migrate.js` completed (exit 0). A small SQLite-shaped slice (1 channel profile, 1 project, 1 revision, 1 model run) was copied with parameterized queries; row counts read back as 1 in each table and a JSONB value read back correctly. The test container and its volume were then removed. The app container stayed healthy and `/api/status` returned 200 after teardown. This proves schema apply plus a small copy only; it does not prove a full data migration or a hosted runtime switch.
+- CI: `.github/workflows/ci.yml` runs web lint, tests, and build on Node 24, plus the Python CLI compile and tests. The workflow was written and read back locally; it has not run on GitHub yet.
+- Ops docs: `docs/ops.md` covers health check, backup, restore, key rotation, and cost caps. Backup still means: stop the app, then copy the `.bytecut` files together (`.sqlite` + `-wal` + `-shm`).
+- Still user-only or unverified: rotate keys exposed before the F-02 fix; live ElevenLabs, media, and YouTube calls with real credentials; browser drive of the new buttons; screen-reader pass. None of those were done here.
