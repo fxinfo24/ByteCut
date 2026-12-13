@@ -124,6 +124,22 @@ function App() {
   const [sectionOutline, setSectionOutline] = useState(GENERAL_OUTLINE)
   const [outlinePreset, setOutlinePreset] = useState('general')
   const [activeTab, setActiveTab] = useState<'Script' | 'Storyboard' | 'Metadata' | 'Review' | 'Profiles' | 'Timeline' | 'Integrations' | 'Analytics'>('Script')
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const TAB_NAMES = ['Script', 'Storyboard', 'Metadata', 'Review', 'Profiles', 'Timeline', 'Integrations', 'Analytics'] as const
+  function focusTab(name: (typeof TAB_NAMES)[number]) {
+    setActiveTab(name)
+    const index = TAB_NAMES.indexOf(name)
+    window.setTimeout(() => tabRefs.current[index]?.focus(), 0)
+  }
+  function onTabKeyDown(event: React.KeyboardEvent<HTMLButtonElement>, tab: (typeof TAB_NAMES)[number]) {
+    const index = TAB_NAMES.indexOf(tab)
+    let next: (typeof TAB_NAMES)[number] | null = null
+    if (event.key === 'ArrowRight') next = TAB_NAMES[(index + 1) % TAB_NAMES.length]
+    else if (event.key === 'ArrowLeft') next = TAB_NAMES[(index - 1 + TAB_NAMES.length) % TAB_NAMES.length]
+    else if (event.key === 'Home') next = TAB_NAMES[0]
+    else if (event.key === 'End') next = TAB_NAMES[TAB_NAMES.length - 1]
+    if (next) { event.preventDefault(); focusTab(next) }
+  }
   const [generated, setGenerated] = useState(false)
   const [authenticated, setAuthenticated] = useState(false)
   const [authChecked, setAuthChecked] = useState(false)
@@ -1201,15 +1217,19 @@ Write 2-4 substantive sentences per section. Ground factual statements in the so
           <section className="preview-card">
             <div className="preview-header">
               <div className="tabs" role="tablist" aria-label="Production package">
-                {(['Script', 'Storyboard', 'Metadata', 'Review', 'Profiles', 'Timeline', 'Integrations', 'Analytics'] as const).map((tab) => (
+                {(['Script', 'Storyboard', 'Metadata', 'Review', 'Profiles', 'Timeline', 'Integrations', 'Analytics'] as const).map((tab, tabIndex) => (
                   <button
                     key={tab}
+                    ref={(element) => { tabRefs.current[tabIndex] = element }}
+                    type="button"
                     role="tab"
                     id={`tab-${tab.toLowerCase()}`}
                     aria-selected={activeTab === tab}
                     aria-controls={`panel-${tab.toLowerCase()}`}
+                    tabIndex={activeTab === tab ? 0 : -1}
                     className={activeTab === tab ? 'tab active' : 'tab'}
                     onClick={() => setActiveTab(tab)}
+                    onKeyDown={(event) => onTabKeyDown(event, tab)}
                   >
                     {tab}
                   </button>

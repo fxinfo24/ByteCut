@@ -425,3 +425,10 @@ Baseline before edits (fresh, this session): `npm test` pass, `npm run lint` 0/0
 
 - Compose fix: `docker compose up -d --build bytecut` failed when `BYTECUT_POSTGRES_PASSWORD` was missing, because Compose reads the whole file each time. Fix in `apps/web/compose.yml`: the variable now defaults to blank, and the `postgres` service has a startup guard that refuses to run with an empty password. Verified: app-only config and build now work with no password set; Postgres alone still refuses to start without one.
 - Browser drive: Brave Browser Nightly was driven with a temporary automation script (kept outside the repo). Profile flow passed: pair, create, Edit loads the name into the form, Update shows, edited name appears, Delete asks for confirm, row is gone. Timeline flow passed: open a project, Save timeline works, Delete button is present, confirm shows, row is gone. Database check after the runs: 0 timelines and 0 profiles named `Browser test%`, so the test rows were cleaned by the deletes themselves.
+
+### Keyboard tab fix, verified in Brave Browser Nightly (2026-12-13)
+
+- Problem found by keyboard drive: all 8 tabs were separate Tab stops, and ArrowLeft, ArrowRight, Home, and End did nothing. A voice reader user would hear 8 stops and could not move between tabs with arrows.
+- Fix in `apps/web/src/App.tsx`: only the selected tab is a Tab stop (`tabIndex` 0); other tabs use -1. ArrowRight and ArrowLeft move and wrap. Home goes to the first tab. End goes to the last tab. Focus moves to the new tab.
+- Verified in Brave Browser Nightly with real key presses: Script, then ArrowRight to Storyboard, ArrowRight to Metadata, ArrowLeft back to Storyboard, End to Analytics, Home to Script. Focus stayed on the tab after each key. Outline was solid 3px on each stopped tab. This run shows `outline: none` only right after a script-forced focus, before any real key press; real Tab and arrow keys showed the solid outline.
+- Checks after the fix: web tests 45/45 pass, lint 0 errors, build pass, app container rebuilt and `/api/status` 200.
